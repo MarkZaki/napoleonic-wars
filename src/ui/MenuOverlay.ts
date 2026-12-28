@@ -17,6 +17,7 @@ export class MenuOverlay {
   private tableEl: HTMLDivElement;
 
   private selectedBattlefield: BattlefieldId = 'austerlitz';
+  private randomSeed: number = Math.floor(1000 + Math.random() * 8999);
   private selectedFaction: Faction = 'french';
   private selectedScale: ArmyScale = 'grand';
   private fogOfWar = true;
@@ -89,28 +90,47 @@ export class MenuOverlay {
       return { box, row };
     };
 
-    // 1. Historic Battlefield Selector
-    const mapGrp = makeOptionGroup('HISTORIC BATTLEFIELD');
+    // 1. Historic & Random Battlefield Selector
+    const mapGrp = makeOptionGroup('BATTLEFIELD');
     mapGrp.box.style.marginBottom = '10px';
     const mapBtns = new Map<BattlefieldId, HTMLButtonElement>();
     const mapChoices: [BattlefieldId, string][] = [
       ['austerlitz', 'Austerlitz 1805'],
       ['waterloo', 'Waterloo 1815'],
       ['borodino', 'Borodino 1812'],
+      ['random', '🎲 Random Map'],
     ];
+
+    const seedRow = document.createElement('div');
+    seedRow.style.cssText =
+      'display:none;justify-content:center;align-items:center;gap:10px;margin-top:7px;font-size:11px;color:#7ef5e8;';
+    const seedLabel = document.createElement('span');
+    seedLabel.textContent = `RANDOM MAP SEED #${this.randomSeed}`;
+    const rerollBtn = document.createElement('button');
+    rerollBtn.textContent = '🎲 NEW MAP SEED';
+    rerollBtn.style.cssText =
+      'cursor:pointer;padding:3px 10px;font-size:10px;font-weight:700;border-radius:4px;border:1px solid #7ef5e8;background:rgba(126,245,232,0.14);color:#e8fffb;';
+    rerollBtn.onclick = () => {
+      this.randomSeed = Math.floor(1000 + Math.random() * 8999);
+      seedLabel.textContent = `RANDOM MAP SEED #${this.randomSeed}`;
+    };
+    seedRow.append(seedLabel, rerollBtn);
+
     for (const [id, label] of mapChoices) {
       const b = document.createElement('button');
       b.textContent = label;
       b.style.cssText =
-        'cursor:pointer;flex:1;padding:7px 8px;font-size:12px;font-weight:700;border-radius:5px;border:1.5px solid transparent;';
+        'cursor:pointer;flex:1;padding:7px 6px;font-size:11px;font-weight:700;border-radius:5px;border:1.5px solid transparent;';
       b.onclick = () => {
         this.selectedBattlefield = id;
-        for (const [k, btn] of mapBtns) styleOptBtn(btn, k === id, '#f3d27d');
+        for (const [k, btn] of mapBtns) styleOptBtn(btn, k === id, id === 'random' ? '#7ef5e8' : '#f3d27d');
+        seedRow.style.display = id === 'random' ? 'flex' : 'none';
       };
       mapBtns.set(id, b);
       styleOptBtn(b, id === this.selectedBattlefield, '#f3d27d');
       mapGrp.row.appendChild(b);
     }
+    mapGrp.box.appendChild(seedRow);
     this.startPanel.appendChild(mapGrp.box);
 
     // 2. Faction & Army Scale Row
@@ -227,9 +247,11 @@ export class MenuOverlay {
       <strong style="color:#f3d27d;">RMB Drag</strong> Line &amp; Facing ·
       <strong style="color:#7ae0d6;">Z/X/V/U</strong> Line/Col/Square/Skirmish<br/>
       <strong style="color:#7ae0d6;">B</strong> Barrier ·
+      <strong style="color:#7ae0d6;">N</strong> Build Bridge ·
+      <strong style="color:#ff7b6b;">K</strong> Blow Bridge ·
       <strong style="color:#7ae0d6;">T</strong> Round/Canister ·
       <strong style="color:#7ae0d6;">G</strong> Rally ·
-      <strong style="color:#7ae0d6;">Tab</strong> Follow-Cam ·
+      <strong style="color:#7ae0d6;">Tab</strong> Follow ·
       <strong style="color:#7ae0d6;">P</strong> Pause
     `;
     this.startPanel.appendChild(hint);
@@ -286,6 +308,10 @@ export class MenuOverlay {
     restartBtn.textContent = 'FIGHT AGAIN';
     restartBtn.style.cssText = startBtn.style.cssText;
     restartBtn.onclick = () => {
+      if (this.selectedBattlefield === 'random') {
+        this.randomSeed = Math.floor(1000 + Math.random() * 8999);
+        seedLabel.textContent = `RANDOM MAP SEED #${this.randomSeed}`;
+      }
       this.hide();
       onRestartBattle(this.getConfig());
     };
@@ -323,6 +349,7 @@ export class MenuOverlay {
   private getConfig(): BattleConfig {
     return {
       battlefield: this.selectedBattlefield,
+      randomSeed: this.selectedBattlefield === 'random' ? this.randomSeed : undefined,
       playerFaction: this.selectedFaction,
       armyScale: this.selectedScale,
       fogOfWar: this.fogOfWar,

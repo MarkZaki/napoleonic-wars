@@ -190,20 +190,41 @@ export class SkyAndLighting {
     material.needsUpdate = true;
   }
 
-  public setBattlefieldAtmosphere(id: 'austerlitz' | 'waterloo' | 'borodino'): void {
-    if (id === 'waterloo') {
+  public setBattlefieldAtmosphere(
+    id: 'austerlitz' | 'waterloo' | 'borodino' | 'random',
+    biome?: 'winter' | 'summer' | 'autumn' | 'dawn'
+  ): void {
+    const mode =
+      id === 'random'
+        ? biome === 'winter'
+          ? 'austerlitz'
+          : biome === 'summer'
+            ? 'waterloo'
+            : biome === 'autumn'
+              ? 'borodino'
+              : 'dawn'
+        : id;
+
+    if (mode === 'waterloo') {
       this.skyUniforms.uZenithColor.value.set('#4c6b8c');
       this.skyUniforms.uHorizonColor.value.set('#d4dcd8');
       this.fogUniforms.uFogColor.value.set('#ccd6d2');
       this.sunLight.color.set('#fff3db');
       this.sunLight.intensity = 2.4;
       this.snowPoints.visible = false;
-    } else if (id === 'borodino') {
+    } else if (mode === 'borodino') {
       this.skyUniforms.uZenithColor.value.set('#446d9e');
       this.skyUniforms.uHorizonColor.value.set('#e8d9bd');
       this.fogUniforms.uFogColor.value.set('#dcd0b8');
       this.sunLight.color.set('#ffe4b3');
       this.sunLight.intensity = 2.65;
+      this.snowPoints.visible = false;
+    } else if (mode === 'dawn') {
+      this.skyUniforms.uZenithColor.value.set('#355685');
+      this.skyUniforms.uHorizonColor.value.set('#f0cdb0');
+      this.fogUniforms.uFogColor.value.set('#e4c8b4');
+      this.sunLight.color.set('#ffd9a0');
+      this.sunLight.intensity = 2.55;
       this.snowPoints.visible = false;
     } else {
       this.skyUniforms.uZenithColor.value.set('#3b6aa0');
@@ -213,7 +234,7 @@ export class SkyAndLighting {
       this.sunLight.intensity = 2.65;
       this.snowPoints.visible = true;
     }
-    this.morningFogFactor = id === 'austerlitz' ? 1.0 : 0.35;
+    this.morningFogFactor = mode === 'austerlitz' || mode === 'dawn' ? 0.9 : 0.35;
   }
 
   public update(focusPos: THREE.Vector3, dt = 0.016, battleElapsed = 0): void {

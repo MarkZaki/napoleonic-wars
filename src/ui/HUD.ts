@@ -18,6 +18,8 @@ export interface HUDCallbacks {
   onSetSpeed: (scale: number) => void;
   onSetFormation: (formation: FormationType) => void;
   onBuildBarrier: () => void;
+  onToggleBuildBridge: () => void;
+  onToggleBlowBridge: () => void;
   onToggleShotType: () => void;
   onTriggerRally: () => void;
   onToggleFollowCam: () => void;
@@ -44,10 +46,14 @@ export class HUD {
   private balanceFillEl: HTMLDivElement;
   private fpsEl: HTMLSpanElement;
   private brandTitleEl!: HTMLDivElement;
+  private mapLabelEl!: HTMLDivElement;
   private muteBtn: HTMLButtonElement;
   private musicBtn: HTMLButtonElement;
   private rallyBtn: HTMLButtonElement;
   private followBtn: HTMLButtonElement;
+  private buildBridgeBtn!: HTMLButtonElement;
+  private blowBridgeBtn!: HTMLButtonElement;
+  private toolBannerEl!: HTMLDivElement;
   private pausedBannerEl: HTMLDivElement;
   private deployBannerEl: HTMLDivElement;
   private speedButtons = new Map<number, HTMLButtonElement>();
@@ -342,6 +348,12 @@ export class HUD {
     this.followBtn = makeCmdBtn('🎥 FOLLOW [TAB]', '#c79dff', () =>
       this.callbacks.onToggleFollowCam()
     );
+    this.buildBridgeBtn = makeCmdBtn('🌉 BRIDGE [N]', '#5ef2a8', () =>
+      this.callbacks.onToggleBuildBridge()
+    );
+    this.blowBridgeBtn = makeCmdBtn('💥 BLOW [K]', '#ff5b4d', () =>
+      this.callbacks.onToggleBlowBridge()
+    );
 
     orderBar.append(
       makeCmdBtn('ALL [SPC]', '#6ea8ff', () => this.callbacks.onSelectAll()),
@@ -356,6 +368,8 @@ export class HUD {
       makeCmdBtn('SQR [V]', '#7ef5e8', () => this.callbacks.onSetFormation('square')),
       makeCmdBtn('SKIRM [U]', '#7ef5e8', () => this.callbacks.onSetFormation('skirmish')),
       makeCmdBtn('BARRIER [B]', '#e0a938', () => this.callbacks.onBuildBarrier()),
+      this.buildBridgeBtn,
+      this.blowBridgeBtn,
       makeCmdBtn('RND/CAN [T]', '#ff8f52', () => this.callbacks.onToggleShotType()),
       this.rallyBtn,
       this.followBtn
@@ -379,10 +393,10 @@ export class HUD {
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.6);
       flex-shrink: 0;
     `;
-    const mapLabel = document.createElement('div');
-    mapLabel.textContent = 'AUSTERLITZ · MINIMAP';
-    mapLabel.style.cssText =
-      'font-size:9px;letter-spacing:0.16em;color:#f3d27d;text-align:center;margin-bottom:3px;font-weight:700;';
+    this.mapLabelEl = document.createElement('div');
+    this.mapLabelEl.textContent = 'AUSTERLITZ · MINIMAP';
+    this.mapLabelEl.style.cssText =
+      'font-size:9px;letter-spacing:0.14em;color:#f3d27d;text-align:center;margin-bottom:3px;font-weight:700;';
 
     this.minimapCanvas = document.createElement('canvas');
     this.minimapCanvas.width = 188;
@@ -418,8 +432,27 @@ export class HUD {
       this.minimapDragging = false;
     });
 
-    mapWrap.append(mapLabel, this.minimapCanvas);
+    mapWrap.append(this.mapLabelEl, this.minimapCanvas);
     bottomArea.append(bottomDock, mapWrap);
+
+    this.toolBannerEl = document.createElement('div');
+    this.toolBannerEl.style.cssText = `
+      position: absolute;
+      left: 50%;
+      top: 126px;
+      transform: translateX(-50%);
+      display: none;
+      background: rgba(12, 20, 32, 0.92);
+      border: 1.5px solid #5ef2a8;
+      border-radius: 6px;
+      padding: 6px 16px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      color: #5ef2a8;
+      pointer-events: none;
+      z-index: 9;
+    `;
 
     this.container.append(
       this.bannersLayer,
@@ -427,11 +460,35 @@ export class HUD {
       this.selectionBoxEl,
       this.pausedBannerEl,
       this.deployBannerEl,
+      this.toolBannerEl,
       topRow,
       bottomArea
     );
     parent.appendChild(this.container);
     this.setActiveSpeed(1);
+  }
+
+  public setBridgeToolMode(mode: 'none' | 'build' | 'blow'): void {
+    this.buildBridgeBtn.style.background =
+      mode === 'build' ? 'rgba(94, 242, 168, 0.28)' : 'rgba(15, 22, 34, 0.86)';
+    this.blowBridgeBtn.style.background =
+      mode === 'blow' ? 'rgba(255, 91, 77, 0.32)' : 'rgba(15, 22, 34, 0.86)';
+
+    if (mode === 'build') {
+      this.toolBannerEl.style.display = 'block';
+      this.toolBannerEl.style.borderColor = '#5ef2a8';
+      this.toolBannerEl.style.color = '#5ef2a8';
+      this.toolBannerEl.textContent =
+        '🌉 PONTOON ENGINEER · CLICK OVER RIVER TO BUILD BRIDGE (SHIFT=MULTI · RMB/ESC CANCEL)';
+    } else if (mode === 'blow') {
+      this.toolBannerEl.style.display = 'block';
+      this.toolBannerEl.style.borderColor = '#ff5b4d';
+      this.toolBannerEl.style.color = '#ff7d70';
+      this.toolBannerEl.textContent =
+        '💥 DEMOLITION SAPPERS · CLICK ANY INTACT BRIDGE TO LIGHT FUSE & BLOW IT (RMB/ESC CANCEL)';
+    } else {
+      this.toolBannerEl.style.display = 'none';
+    }
   }
 
   public rebakeMinimap(
@@ -441,6 +498,7 @@ export class HUD {
     forestZones: ForestZone[]
   ): void {
     this.brandTitleEl.textContent = title;
+    this.mapLabelEl.textContent = `${title.slice(0, 18)} · MAP`;
     this.bakeMinimapBase(terrain, cityZones, forestZones);
   }
 
@@ -747,6 +805,37 @@ export class HUD {
       x: (wx / this.terrainSize + 0.5) * w,
       y: (wz / this.terrainSize + 0.5) * h,
     });
+
+    // Draw intact & destroyed bridges on minimap!
+    for (const b of overview.bridges) {
+      const p = toPx(b.x, b.z);
+      const halfL = Math.max(4, ((b.length * 0.5) / this.terrainSize) * w);
+      const sx = Math.sin(b.angle) * halfL;
+      const sz = Math.cos(b.angle) * halfL;
+      if (b.intact) {
+        ctx.strokeStyle = b.rigged
+          ? '#ff4d3b'
+          : b.building
+            ? '#7ef5e8'
+            : b.isPontoon
+              ? '#d49d56'
+              : '#f3d27d';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(p.x - sx, p.y - sz);
+        ctx.lineTo(p.x + sx, p.y + sz);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = '#ff5247';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(p.x - 3, p.y - 3);
+        ctx.lineTo(p.x + 3, p.y + 3);
+        ctx.moveTo(p.x + 3, p.y - 3);
+        ctx.lineTo(p.x - 3, p.y + 3);
+        ctx.stroke();
+      }
+    }
 
     // Draw spotted regiments on minimap (Fog of War respected!)
     for (const r of overview.regiments) {

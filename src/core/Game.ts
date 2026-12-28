@@ -37,6 +37,7 @@ export class Game {
   private rightStartX = 0;
   private rightStartY = 0;
   private rightStartWorld: THREE.Vector3 | null = null;
+  private bridgeToolMode: 'none' | 'build' | 'blow' = 'none';
 
   private menuOrbitAngle = 0.65;
   private timeScale = 1.0;
@@ -85,9 +86,7 @@ export class Game {
       this.scene,
       this.terrain,
       this.sky,
-      this.environment.cityZones,
-      this.environment.forestZones,
-      this.environment.obstacles,
+      this.environment,
       this.sound
     );
 
@@ -109,6 +108,10 @@ export class Game {
         onSetSpeed: (scale) => this.setBattleSpeed(scale),
         onSetFormation: (formation) => this.battle.setFormationForSelected(formation),
         onBuildBarrier: () => this.battle.buildArtilleryBarrierForSelected(),
+        onToggleBuildBridge: () =>
+          this.setBridgeToolMode(this.bridgeToolMode === 'build' ? 'none' : 'build'),
+        onToggleBlowBridge: () =>
+          this.setBridgeToolMode(this.bridgeToolMode === 'blow' ? 'none' : 'blow'),
         onToggleShotType: () => this.battle.toggleArtilleryShotForSelected(),
         onTriggerRally: () => this.battle.triggerGeneralRally(),
         onToggleFollowCam: () => this.toggleFollowCam(),
@@ -154,23 +157,27 @@ export class Game {
     this.hud.setActiveSpeed(scale);
   }
 
+  private setBridgeToolMode(mode: 'none' | 'build' | 'blow'): void {
+    this.bridgeToolMode = mode;
+    this.hud.setBridgeToolMode(mode);
+    if (mode !== 'build') this.battle.clearBridgePreview();
+    this.battle.highlightBridgesForDemolition(mode === 'blow');
+  }
+
   private beginDeployment(config: BattleConfig): void {
     this.sound.unlock();
+    this.setBridgeToolMode('none');
 
-    // Rebuild selected battlefield terrain, landmarks, atmosphere & minimap cleanly
-    this.sky.setBattlefieldAtmosphere(config.battlefield);
-    this.terrain.rebuild(config.battlefield);
+    // Rebuild selected battlefield terrain (or fresh Random Map!), water, bridges, atmosphere & minimap
+    this.terrain.rebuild(config.battlefield, config.randomSeed);
+    this.sky.setBattlefieldAtmosphere(config.battlefield, this.terrain.randomConfig?.biome);
     this.environment.rebuild(config.battlefield);
-    this.battle.setEnvironmentZones(
-      this.environment.cityZones,
-      this.environment.forestZones,
-      this.environment.obstacles
-    );
 
     const titles: Record<BattleConfig['battlefield'], string> = {
       austerlitz: 'AUSTERLITZ 1805',
       waterloo: 'WATERLOO 1815',
       borodino: 'BORODINO 1812',
+      random: this.terrain.randomConfig?.title ?? 'RANDOM BATTLEFIELD',
     };
     this.hud.rebakeMinimap(
       titles[config.battlefield],
@@ -214,6 +221,26 @@ export class Game {
     dom.addEventListener('mousedown', (e) => {
       if (!this.isControlActive()) return;
 
+      if (this.bridgeToolMode !== 'none') {
+        if (e.button === 2) {
+          this.setBridgeToolMode('none');
+          return;
+        }
+        if (e.button === 0 && !e.altKey) {
+          const hit = this.raycastTerrain(e.clientX, e.clientY);
+          if (hit) {
+            if (this.bridgeToolMode === 'build') {
+              const built = this.battle.tryBuildPontoonBridgeAt(hit);
+              if (built && !e.shiftKey) this.setBridgeToolMode('none');
+            } else if (this.bridgeToolMode === 'blow') {
+              const blown = this.battle.tryBlowBridgeAt(hit, this.camera.position);
+              if (blown && !e.shiftKey) this.setBridgeToolMode('none');
+            }
+          }
+          return;
+        }
+      }
+
       if (e.button === 0 && !e.altKey) {
         this.isBoxDragging = true;
         this.dragStartX = e.clientX;
@@ -227,6 +254,10 @@ export class Game {
     });
 
     window.addEventListener('mousemove', (e) => {
+      if (this.bridgeToolMode === 'build' && this.isControlActive()) {
+        const hover = this.raycastTerrain(e.clientX, e.clientY);
+        this.battle.previewPontoonBridgeAt(hover);
+      }
       if (this.isBoxDragging) {
         const dist = Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY);
         if (dist > 8) {
@@ -323,6 +354,12 @@ export class Game {
         this.toggleFollowCam();
       } else if (e.code === 'KeyB') {
         this.battle.buildArtilleryBarrierForSelected();
+      } else if (e.code === 'KeyN') {
+        this.setBridgeToolMode(this.bridgeToolMode === 'build' ? 'none' : 'build');
+      } else if (e.code === 'KeyK') {
+        this.setBridgeToolMode(this.bridgeToolMode === 'blow' ? 'none' : 'blow');
+      } else if (e.code === 'Escape' && this.bridgeToolMode !== 'none') {
+        this.setBridgeToolMode('none');
       } else if (e.code === 'KeyT') {
         this.battle.toggleArtilleryShotForSelected();
       } else if (e.code === 'KeyG') {
@@ -348,7 +385,10 @@ export class Game {
     this.pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
-    const hits = this.raycaster.intersectObject(this.terrain.mesh, false);
+    const targets: THREE.Object3D[] = this.terrain.waterMesh
+      ? [this.terrain.mesh, this.terrain.waterMesh]
+      : [this.terrain.mesh];
+    const hits = this.raycaster.intersectObjects(targets, false);
     return hits.length > 0 ? hits[0].point : null;
   }
 
@@ -384,6 +424,7 @@ export class Game {
     }
 
     this.battle.update(dt, this.camera.position, this.timeScale);
+    this.terrain.updateWater(dt);
     this.sky.update(focusPos, dt, this.battle.battleElapsed);
     this.sound.updateMarchMusic(
       dt,

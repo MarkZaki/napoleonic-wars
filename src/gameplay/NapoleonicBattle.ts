@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BattlefieldId, Terrain } from '../world/Terrain';
 import { SkyAndLighting } from '../world/SkyAndLighting';
-import { CityZone, ForestZone, ObstacleFootprint } from '../world/Environment';
+import { Bridge, Environment, ObstacleFootprint } from '../world/Environment';
 import { SoundEngine } from '../audio/SoundEngine';
 
 export type Faction = 'french' | 'coalition';
@@ -13,6 +13,7 @@ export type ArmyScale = 'standard' | 'grand' | 'epic';
 
 export interface BattleConfig {
   battlefield: BattlefieldId;
+  randomSeed?: number;
   playerFaction: Faction;
   armyScale: ArmyScale;
   fogOfWar: boolean;
@@ -147,6 +148,19 @@ export interface RegimentSummary {
   inView: boolean;
 }
 
+export interface BridgeSummary {
+  id: number;
+  name: string;
+  x: number;
+  z: number;
+  angle: number;
+  length: number;
+  intact: boolean;
+  isPontoon: boolean;
+  building: boolean;
+  rigged: boolean;
+}
+
 export interface BattleOverview {
   playerFaction: Faction;
   frenchAlive: number;
@@ -161,6 +175,7 @@ export interface BattleOverview {
   courierRealism: boolean;
   reinforcementsArrived: boolean;
   battleElapsed: number;
+  bridges: BridgeSummary[];
   afterAction?: AfterActionReport;
   regiments: RegimentSummary[];
 }
@@ -298,9 +313,7 @@ export class NapoleonicBattle {
     scene: THREE.Scene,
     private terrain: Terrain,
     private sky: SkyAndLighting,
-    private cityZones: CityZone[],
-    private forestZones: ForestZone[],
-    private obstacles: ObstacleFootprint[],
+    private environment: Environment,
     private sound: SoundEngine
   ) {
     scene.add(this.group);
@@ -422,14 +435,228 @@ export class NapoleonicBattle {
     this.iceHoleMesh.instanceMatrix.needsUpdate = true;
   }
 
-  public setEnvironmentZones(
-    cityZones: CityZone[],
-    forestZones: ForestZone[],
-    obstacles: ObstacleFootprint[]
-  ): void {
-    this.cityZones = cityZones;
-    this.forestZones = forestZones;
-    this.obstacles = obstacles;
+  private getWalkableY(x: number, z: number): number {
+    const ty = this.terrain.getHeightAt(x, z);
+    const bridge = this.environment.getBridgeDeckAt(x, z);
+    return bridge ? Math.max(ty, bridge.deckY) : ty;
+  }
+
+  private ensureDrySpawn(x: number, z: number): { x: number; z: number } {
+    if (!this.terrain.isDeepWater(x, z) && this.terrain.getRiverDistance(x, z) > 28) {
+      return { x, z };
+    }
+    for (let step = 30; step <= 210; step += 30) {
+      for (const [dx, dz] of [
+        [step, 0],
+        [-step, 0],
+        [0, step],
+        [0, -step],
+      ]) {
+        const nx = THREE.MathUtils.clamp(x + dx, -820, 820);
+        const nz = THREE.MathUtils.clamp(z + dz, -820, 820);
+        if (!this.terrain.isDeepWater(nx, nz) && this.terrain.getRiverDistance(nx, nz) > 30) {
+          return { x: nx, z: nz };
+        }
+      }
+    }
+    return { x, z };
+  }
+
+  // ─── INTERACTIVE PONTOON BRIDGE BUILDING & DEMOLITION ───
+
+  public previewPontoonBridgeAt(worldPt: THREE.Vector3 | null): boolean {
+    if (!worldPt) {
+      this.environment.updateBridgePreview(null, false);
+      return false;
+    }
+    const snap = this.terrain.getNearestRiverCrossing(worldPt.x, worldPt.z);
+    if (!snap || snap.dist > 110) {
+      this.environment.updateBridgePreview(null, false);
+      return false;
+    }
+    const overlap = this.environment.bridges.some(
+      (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 46
+    );
+    const valid = snap.dist <= 65 && !overlap;
+    this.environment.updateBridgePreview(snap, valid);
+    return valid;
+  }
+
+  public clearBridgePreview(): void {
+    this.environment.updateBridgePreview(null, false);
+  }
+
+  public tryBuildPontoonBridgeAt(worldPt: THREE.Vector3): boolean {
+    const snap = this.terrain.getNearestRiverCrossing(worldPt.x, worldPt.z);
+    if (!snap || snap.dist > 65) {
+      this.onCallout?.('PLACE OVER RIVER WATER!', worldPt, '#ff7b6b');
+      return false;
+    }
+    const overlap = this.environment.bridges.some(
+      (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 46
+    );
+    if (overlap) {
+      this.onCallout?.('TOO CLOSE TO EXISTING BRIDGE!', worldPt, '#ff9d5c');
+      return false;
+    }
+
+    const b = this.environment.createPontoonBridge(
+      snap.x,
+      snap.z,
+      snap.angle,
+      snap.spanLength,
+      this.deploymentPhase
+    );
+    this.environment.updateBridgePreview(null, false);
+    this.onCallout?.(
+      this.deploymentPhase ? 'PONTOON BRIDGE BUILT!' : 'BUILDING PONTOON BRIDGE...',
+      new THREE.Vector3(b.x, b.deckY + 3, b.z),
+      '#7ef5e8'
+    );
+    this.sound.playOrderCue(false);
+    return true;
+  }
+
+  public highlightBridgesForDemolition(active: boolean): void {
+    for (const b of this.environment.bridges) {
+      if (!b.intact) {
+        b.fuseMarker.visible = false;
+        continue;
+      }
+      b.fuseMarker.visible = active || b.riggedTimer > 0;
+    }
+  }
+
+  public tryBlowBridgeAt(worldPt: THREE.Vector3, cameraPos: THREE.Vector3): boolean {
+    const b = this.environment.getBridgeAtPoint(worldPt.x, worldPt.z, 22);
+    if (!b || !b.intact) {
+      this.onCallout?.('CLICK AN INTACT BRIDGE!', worldPt, '#ff9d5c');
+      return false;
+    }
+    if (b.riggedTimer > 0) return true;
+
+    if (this.deploymentPhase) {
+      this.detonateBridge(b, cameraPos);
+      return true;
+    }
+
+    b.riggedTimer = 1.1; // ~2.2 real seconds fuse countdown!
+    b.fuseMarker.visible = true;
+    this.onCallout?.(
+      'FUSE LIT! BLOWING BRIDGE...',
+      new THREE.Vector3(b.x, b.deckY + 4, b.z),
+      '#ff6b4a'
+    );
+    this.sound.playOrderCue(true);
+    return true;
+  }
+
+  private detonateBridge(b: Bridge, cameraPos: THREE.Vector3): void {
+    if (!b.intact) return;
+    b.intact = false;
+    b.hp = 0;
+    b.riggedTimer = 0;
+    b.mesh.visible = false;
+    b.fuseMarker.visible = false;
+    b.ruinsMesh.visible = true;
+
+    const center = new THREE.Vector3(b.x, b.deckY + 1, b.z);
+    const sinA = Math.sin(b.angle);
+    const cosA = Math.cos(b.angle);
+
+    // Massive fiery explosion + towering river geyser plumes along the bridge span!
+    for (let k = -2; k <= 2; k++) {
+      const px = b.x + sinA * k * (b.length * 0.16);
+      const pz = b.z + cosA * k * (b.length * 0.16);
+      this.spawnSmoke(new THREE.Vector3(px, b.deckY + 1.5, pz), 7.5, 2.2, '#ff8833');
+      this.spawnSmoke(new THREE.Vector3(px, b.deckY + 3.2, pz), 8.2, 4.2, '#38322c');
+      this.spawnSmoke(
+        new THREE.Vector3(px + (Math.random() - 0.5) * 6, this.terrain.waterLevel + 2.5, pz + (Math.random() - 0.5) * 6),
+        6.5,
+        3.0,
+        '#c7e2f0'
+      );
+    }
+
+    this.sound.playExplosion(center.distanceTo(cameraPos));
+    this.sound.playIceCrack(center.distanceTo(cameraPos));
+    this.onCallout?.('BRIDGE DESTROYED!', center, '#ff4d3b');
+
+    // Blast & drown every soldier caught on the exploding bridge!
+    for (const r of this.regiments) {
+      if (r.aliveCount === 0 || r.inReserve) continue;
+      if (Math.hypot(r.center.x - b.x, r.center.z - b.z) > b.length + 55) continue;
+      let hitOnBridge = 0;
+      for (const s of r.soldiers) {
+        if (!s.alive) continue;
+        const dx = s.pos.x - b.x;
+        const dz = s.pos.z - b.z;
+        const along = dx * sinA + dz * cosA;
+        const across = dx * cosA - dz * sinA;
+        if (Math.abs(along) <= b.length * 0.56 && Math.abs(across) <= b.width * 0.72) {
+          const len = Math.max(0.1, Math.hypot(dx, dz));
+          this.damageSoldier(
+            s,
+            r,
+            999,
+            undefined,
+            'artillery',
+            dx / len,
+            dz / len,
+            19.5
+          );
+          hitOnBridge++;
+        }
+      }
+      if (hitOnBridge > 0) {
+        this.dropMorale(r, 45);
+      }
+    }
+  }
+
+  private updateBridges(dt: number, cameraPos: THREE.Vector3): void {
+    const tPulse = performance.now() * 0.012;
+    for (const b of this.environment.bridges) {
+      if (!b.intact) continue;
+
+      if (b.buildProgress < 1) {
+        b.buildProgress = Math.min(1, b.buildProgress + dt / 2.4);
+        b.mesh.scale.set(1, 0.3 + b.buildProgress * 0.7, Math.max(0.08, b.buildProgress));
+        if (Math.random() < dt * 2.5) {
+          this.spawnSmoke(
+            new THREE.Vector3(
+              b.x + (Math.random() - 0.5) * 14,
+              this.terrain.waterLevel + 1.2,
+              b.z + (Math.random() - 0.5) * 14
+            ),
+            2.4,
+            1.4,
+            '#cfe2ec'
+          );
+        }
+        if (b.buildProgress >= 1) {
+          b.mesh.scale.set(1, 1, 1);
+          this.onCallout?.(
+            'PONTOON BRIDGE COMPLETE!',
+            new THREE.Vector3(b.x, b.deckY + 4, b.z),
+            '#5ef2a8'
+          );
+          this.sound.playOrderCue(false);
+        }
+      }
+
+      if (b.riggedTimer > 0) {
+        b.riggedTimer -= dt;
+        const s = 1 + Math.sin(tPulse) * 0.16;
+        b.fuseMarker.scale.set(s, s, 1);
+        if (Math.random() < dt * 6) {
+          this.spawnSmoke(new THREE.Vector3(b.x, b.deckY + 1.4, b.z), 2.2, 0.8, '#ffbe55');
+        }
+        if (b.riggedTimer <= 0) {
+          this.detonateBridge(b, cameraPos);
+        }
+      }
+    }
   }
 
   public spawnArmies(config?: BattleConfig): void {
@@ -593,13 +820,14 @@ export class NapoleonicBattle {
       yaw: number
     ) => {
       for (const sp of specs) {
+        const dry = this.ensureDrySpawn(sp.x, sp.z);
         const reg = this.createRegiment(
           regId++,
           sp.name,
           faction,
           sp.type,
-          sp.x,
-          sp.z,
+          dry.x,
+          dry.z,
           yaw,
           () => horseIdx++,
           () => cannonIdx++
@@ -900,10 +1128,10 @@ export class NapoleonicBattle {
       if (!s.alive) continue;
       s.pos.x = reg.center.x + s.slotX * cosY + s.slotZ * sinY;
       s.pos.z = reg.center.z - s.slotX * sinY + s.slotZ * cosY;
-      s.pos.y = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+      s.pos.y = this.getWalkableY(s.pos.x, s.pos.z);
       s.yaw = reg.facingYaw + s.slotYawOffset;
     }
-    reg.center.y = this.terrain.getHeightAt(reg.center.x, reg.center.z);
+    reg.center.y = this.getWalkableY(reg.center.x, reg.center.z);
     reg.flagGroup.position.copy(reg.center);
     reg.selectionRing.position.set(reg.center.x, reg.center.y + 0.55, reg.center.z);
     if (reg.auraRing) reg.auraRing.position.set(reg.center.x, reg.center.y + 0.65, reg.center.z);
@@ -1988,6 +2216,7 @@ export class NapoleonicBattle {
       }
 
       this.updateCouriers(simDt);
+      this.updateBridges(simDt, cameraPos);
 
       this.aiDecisionTimer -= simDt;
       if (this.aiDecisionTimer <= 0) {
@@ -2135,7 +2364,7 @@ export class NapoleonicBattle {
    */
   private updateAICommander(): void {
     const aiFaction: Faction = this.playerFaction === 'french' ? 'coalition' : 'french';
-    const pratzen = this.cityZones[0];
+    const pratzen = this.environment.cityZones[0];
 
     let routingFriendly = 0;
     for (const r of this.regiments) {
@@ -2305,7 +2534,7 @@ export class NapoleonicBattle {
       r.inCity = false;
       r.cityName = null;
       if (r.type === 'infantry') {
-        for (const zone of this.cityZones) {
+        for (const zone of this.environment.cityZones) {
           if (Math.hypot(r.center.x - zone.center.x, r.center.z - zone.center.z) <= zone.radius) {
             r.inCity = true;
             r.cityName = zone.name;
@@ -2315,7 +2544,7 @@ export class NapoleonicBattle {
       }
 
       r.inForest = false;
-      for (const f of this.forestZones) {
+      for (const f of this.environment.forestZones) {
         if (Math.hypot(r.center.x - f.center.x, r.center.z - f.center.z) <= f.radius) {
           r.inForest = true;
           break;
@@ -2324,7 +2553,7 @@ export class NapoleonicBattle {
 
       r.inBrook = this.terrain.isInGoldbachBrook(r.center.x, r.center.z);
       r.onFrozenPond =
-        this.terrain.isOnFrozenPond(r.center.x, r.center.z) && r.center.y < -4.2;
+        this.terrain.isOnFrozenPond(r.center.x, r.center.z) && r.center.y < -0.5;
 
       const nearGeneral = this.isNearFriendlyGeneral(r);
 
@@ -2455,8 +2684,53 @@ export class NapoleonicBattle {
       const brookSpeedMult = r.inBrook ? 0.6 : 1.0;
 
       if (wantsMove) {
-        const dx = goalX - r.center.x;
-        const dz = goalZ - r.center.z;
+        // Smart Bridge Pathfinding: if straight path hits deep water, route automatically to nearest intact bridge!
+        let steerX = goalX;
+        let steerZ = goalZ;
+        const rawDx = goalX - r.center.x;
+        const rawDz = goalZ - r.center.z;
+        const rawD = Math.hypot(rawDx, rawDz);
+
+        if (rawD > 10) {
+          const rxDir = rawDx / rawD;
+          const rzDir = rawDz / rawD;
+          let hitsWaterAhead = false;
+          const checkMax = Math.min(rawD, 75);
+          for (let probe = 14; probe <= checkMax; probe += 16) {
+            const px = r.center.x + rxDir * probe;
+            const pz = r.center.z + rzDir * probe;
+            if (this.terrain.isDeepWater(px, pz) && !this.environment.getBridgeDeckAt(px, pz)) {
+              hitsWaterAhead = true;
+              break;
+            }
+          }
+
+          if (hitsWaterAhead) {
+            let bestBridge: Bridge | null = null;
+            let bestCost = Infinity;
+            for (const b of this.environment.bridges) {
+              if (!b.intact || b.buildProgress < 0.95) continue;
+              const dToB = Math.hypot(b.x - r.center.x, b.z - r.center.z);
+              const dFromB = Math.hypot(goalX - b.x, goalZ - b.z);
+              if (dToB < 16) {
+                bestBridge = b;
+                break;
+              }
+              const cost = dToB * 1.15 + dFromB;
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestBridge = b;
+              }
+            }
+            if (bestBridge && Math.hypot(bestBridge.x - r.center.x, bestBridge.z - r.center.z) > 14) {
+              steerX = bestBridge.x;
+              steerZ = bestBridge.z;
+            }
+          }
+        }
+
+        const dx = steerX - r.center.x;
+        const dz = steerZ - r.center.z;
         const d = Math.hypot(dx, dz);
         if (d > 0.1) {
           const dirX = dx / d;
@@ -2480,8 +2754,14 @@ export class NapoleonicBattle {
             chargeMult;
 
           const step = Math.min(d, moveSpeed * dt);
-          r.center.x = THREE.MathUtils.clamp(r.center.x + dirX * step, -890, 890);
-          r.center.z = THREE.MathUtils.clamp(r.center.z + dirZ * step, -890, 890);
+          const candX = THREE.MathUtils.clamp(r.center.x + dirX * step, -890, 890);
+          const candZ = THREE.MathUtils.clamp(r.center.z + dirZ * step, -890, 890);
+
+          // Prevent regiments from marching into deep water without an intact bridge!
+          if (!this.terrain.isDeepWater(candX, candZ) || this.environment.getBridgeDeckAt(candX, candZ)) {
+            r.center.x = candX;
+            r.center.z = candZ;
+          }
 
           const turnSpeed = r.type === 'infantry' && r.formation === 'line' ? 1.4 : 4.2;
           r.facingYaw = lerpAngle(r.facingYaw, Math.atan2(dx, dz), Math.min(1, dt * turnSpeed));
@@ -2512,7 +2792,7 @@ export class NapoleonicBattle {
         }
       }
 
-      r.center.y = this.terrain.getHeightAt(r.center.x, r.center.z);
+      r.center.y = this.getWalkableY(r.center.x, r.center.z);
       r.flagGroup.position.copy(r.center);
       // Fluttering cloth flag motion in winter wind
       const tNow = performance.now() * 0.004 + r.id;
@@ -2621,12 +2901,15 @@ export class NapoleonicBattle {
 
     // Pre-filter building obstacles near this regiment once per frame (massive speedup for 9,000+ troops!)
     const nearObs: ObstacleFootprint[] = [];
-    for (let oi = 0; oi < this.obstacles.length; oi++) {
-      const ob = this.obstacles[oi];
+    for (let oi = 0; oi < this.environment.obstacles.length; oi++) {
+      const ob = this.environment.obstacles[oi];
       const odx = r.center.x - ob.x;
       const odz = r.center.z - ob.z;
       if (odx * odx + odz * odz < 110 * 110) nearObs.push(ob);
     }
+
+    // Check if the regiment is currently funneling across an intact bridge!
+    const regBridge = this.environment.getBridgeDeckAt(r.center.x, r.center.z);
 
     let duelSoundPlayed = false;
 
@@ -2706,8 +2989,12 @@ export class NapoleonicBattle {
           const chaseSpd = maxSpd * 1.18;
           const step = Math.min(d - bladeDist * 0.85, chaseSpd * dt);
           if (step > 0 && d > 0.05) {
-            s.pos.x += (dx / d) * step;
-            s.pos.z += (dz / d) * step;
+            const nx = s.pos.x + (dx / d) * step;
+            const nz = s.pos.z + (dz / d) * step;
+            if (!this.terrain.isDeepWater(nx, nz) || this.environment.getBridgeDeckAt(nx, nz)) {
+              s.pos.x = nx;
+              s.pos.z = nz;
+            }
             s.animPhase += dt * (isMounted ? 16 : 12.5);
           }
         } else {
@@ -2763,19 +3050,37 @@ export class NapoleonicBattle {
           }
         }
 
-        s.pos.y = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+        s.pos.y = this.getWalkableY(s.pos.x, s.pos.z);
         continue;
       }
 
       const tx = r.center.x + s.slotX * cosY + s.slotZ * sinY;
       const tz = r.center.z - s.slotX * sinY + s.slotZ * cosY;
-      const dx = tx - s.pos.x;
-      const dz = tz - s.pos.z;
+      // If regiment is crossing a bridge & slot falls off the sides into deep water, funnel neatly onto bridge deck!
+      let goalSX = tx;
+      let goalSZ = tz;
+      if (regBridge && this.terrain.isDeepWater(tx, tz) && !this.environment.getBridgeDeckAt(tx, tz)) {
+        const bSin = Math.sin(regBridge.angle);
+        const bCos = Math.cos(regBridge.angle);
+        const relX = tx - regBridge.x;
+        const relZ = tz - regBridge.z;
+        const along = THREE.MathUtils.clamp(relX * bSin + relZ * bCos, -regBridge.length * 0.48, regBridge.length * 0.48);
+        const across = THREE.MathUtils.clamp(relX * bCos - relZ * bSin, -regBridge.width * 0.42, regBridge.width * 0.42);
+        goalSX = regBridge.x + bSin * along + bCos * across;
+        goalSZ = regBridge.z + bCos * along - bSin * across;
+      }
+
+      const dx = goalSX - s.pos.x;
+      const dz = goalSZ - s.pos.z;
       const d = Math.hypot(dx, dz);
       if (d > 0.15) {
         const step = Math.min(d, maxSpd * dt);
-        s.pos.x += (dx / d) * step;
-        s.pos.z += (dz / d) * step;
+        const nx = s.pos.x + (dx / d) * step;
+        const nz = s.pos.z + (dz / d) * step;
+        if (!this.terrain.isDeepWater(nx, nz) || this.environment.getBridgeDeckAt(nx, nz)) {
+          s.pos.x = nx;
+          s.pos.z = nz;
+        }
         s.animPhase += dt * (isMounted ? 14 : 9.5);
       }
 
@@ -2792,7 +3097,7 @@ export class NapoleonicBattle {
         }
       }
 
-      s.pos.y = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+      s.pos.y = this.getWalkableY(s.pos.x, s.pos.z);
       s.yaw = lerpAngle(s.yaw, r.facingYaw + s.slotYawOffset, Math.min(1, dt * 8));
     }
   }
@@ -3221,12 +3526,33 @@ export class NapoleonicBattle {
       cb.pos.addScaledVector(cb.vel, dt);
       cb.mesh.position.copy(cb.pos);
 
-      const groundY = this.terrain.getHeightAt(cb.pos.x, cb.pos.z);
+      const groundY = this.getWalkableY(cb.pos.x, cb.pos.z);
       if (cb.pos.y <= groundY + 0.25 || cb.life <= 0) {
         const impact = new THREE.Vector3(cb.pos.x, groundY + 0.4, cb.pos.z);
-        const hitIce = this.terrain.isOnFrozenPond(impact.x, impact.z) && groundY < -4.2;
+        const hitIce = this.terrain.isOnFrozenPond(impact.x, impact.z) && groundY < -0.5;
+        const hitBridge = this.environment.getBridgeAtPoint(impact.x, impact.z, 5);
+        const hitWater = !hitBridge && this.terrain.isDeepWater(impact.x, impact.z);
 
-        this.addGroundCrater(impact, hitIce);
+        if (hitBridge && hitBridge.intact) {
+          // Artillery shells structurally damage and can blow up bridges!
+          hitBridge.hp -= 38;
+          this.spawnSmoke(impact, 5.2, 2.2, '#695f55');
+          this.sound.playExplosion(impact.distanceTo(cameraPos));
+          if (hitBridge.hp <= 0) {
+            this.detonateBridge(hitBridge, cameraPos);
+          }
+        } else if (hitWater) {
+          // Cannonball splashes dramatically into river water!
+          this.spawnSmoke(
+            new THREE.Vector3(impact.x, this.terrain.waterLevel + 1.2, impact.z),
+            5.8,
+            1.8,
+            '#d2eaf5'
+          );
+          this.sound.playIceCrack(impact.distanceTo(cameraPos));
+        } else {
+          this.addGroundCrater(impact, hitIce);
+        }
 
         if (hitIce) {
           // Iconic Battle of Austerlitz moment: artillery shatters the frozen Satchan Pond ice!
@@ -3508,7 +3834,7 @@ export class NapoleonicBattle {
 
       // ─── DEDICATED FALLEN / DEAD SOLDIER & DEAD HORSE RENDERING (SPRAWLED FLAT ON TERRAIN) ───
       if (!s.alive) {
-        const groundY = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+        const groundY = this.getWalkableY(s.pos.x, s.pos.z);
         const airY = Math.max(0, s.pos.y - groundY);
         const fp = s.fallProgress;
         const theta = fp * Math.PI * 0.5; // 0 = upright -> PI/2 = flat on the ground!
@@ -3997,7 +4323,7 @@ export class NapoleonicBattle {
         const wheelSpin = -recoilDist / 0.75;
         const cx = s.pos.x + sinY * (2.6 - recoilDist);
         const cz = s.pos.z + cosY * (2.6 - recoilDist);
-        const cy = this.terrain.getHeightAt(cx, cz);
+        const cy = this.getWalkableY(cx, cz);
 
         this.dummy.position.set(cx, cy + 1.05 + kickHop, cz);
         this.dummy.rotation.set(-0.08 + kickPitch, s.yaw, 0);
@@ -4209,6 +4535,18 @@ export class NapoleonicBattle {
       courierRealism: this.courierRealism,
       reinforcementsArrived: this.reinforcementsArrived,
       battleElapsed: this.battleElapsed,
+      bridges: this.environment.bridges.map((b) => ({
+        id: b.id,
+        name: b.name,
+        x: b.x,
+        z: b.z,
+        angle: b.angle,
+        length: b.length,
+        intact: b.intact,
+        isPontoon: b.isPontoon,
+        building: b.buildProgress < 1,
+        rigged: b.riggedTimer > 0,
+      })),
       regiments: list,
     };
   }

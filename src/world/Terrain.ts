@@ -2,7 +2,40 @@ import * as THREE from 'three';
 import { PhysicsWorld } from '../core/PhysicsWorld';
 import { SkyAndLighting } from './SkyAndLighting';
 
-export type BattlefieldId = 'austerlitz' | 'waterloo' | 'borodino';
+export type BattlefieldId = 'austerlitz' | 'waterloo' | 'borodino' | 'random';
+export type RandomBiome = 'winter' | 'summer' | 'autumn' | 'dawn';
+
+export interface RandomHill {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  height: number;
+}
+
+export interface RiverSpec {
+  axis: 'ns' | 'ew'; // 'ns' = runs along Z (x = fn(z)), 'ew' = runs along X (z = fn(x))
+  offset: number;
+  amp1: number;
+  freq1: number;
+  phase1: number;
+  amp2: number;
+  freq2: number;
+  phase2: number;
+  halfWidth: number;
+}
+
+export interface RandomMapConfig {
+  seed: number;
+  title: string;
+  biome: RandomBiome;
+  rivers: RiverSpec[];
+  hills: RandomHill[];
+  hasLake: boolean;
+  lakeX: number;
+  lakeZ: number;
+  lakeR: number;
+}
 
 function hash2(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
@@ -23,15 +56,34 @@ function noise2D(x: number, y: number): number {
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
+const RANDOM_TITLES = [
+  'CROSSING OF THE ELBE',
+  'BRIDGE OF LODI',
+  'RIVER BEREZINA',
+  'HEIGHTS OF JENA',
+  'FIELDS OF MARENGO',
+  'DANUBE BRIDGEHEAD',
+  'VALLEY OF WAGRAM',
+  'PASSAGE OF THE RHINE',
+  'FRIEDLAND FORD',
+  'RIDGE OF EYLU',
+];
+
 export class Terrain {
   public readonly size = 2000;
   public readonly segments = 192;
   public readonly halfSize = 1000;
+  public readonly waterLevel = -1.5;
+
   public battlefield: BattlefieldId = 'austerlitz';
+  public randomConfig: RandomMapConfig | null = null;
+  public activeRivers: RiverSpec[] = [];
   public mesh!: THREE.Mesh;
+  public waterMesh!: THREE.Mesh;
 
   private heights: Float32Array;
   private stride: number;
+  private waterTime = 0;
 
   constructor(
     private scene: THREE.Scene,
@@ -43,12 +95,101 @@ export class Terrain {
     this.rebuild('austerlitz');
   }
 
-  public rebuild(battlefield: BattlefieldId): void {
+  public static generateRandomConfig(seed: number): RandomMapConfig {
+    let s = Math.abs(Math.floor(seed)) || 1805;
+    const rand = () => {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    };
+
+    const biomes: RandomBiome[] = ['winter', 'summer', 'autumn', 'dawn'];
+    const biome = biomes[Math.floor(rand() * biomes.length)];
+    const title = RANDOM_TITLES[Math.floor(rand() * RANDOM_TITLES.length)];
+
+    // River layout: 65% East-West dividing river (classic contested river crossing!), 35% North-South + optional tributary
+    const rivers: RiverSpec[] = [];
+    const primaryEW = rand() < 0.68;
+    if (primaryEW) {
+      rivers.push({
+        axis: 'ew',
+        offset: (rand() - 0.5) * 110, // Runs right across the central valley (-55 .. +55)
+        amp1: 42 + rand() * 48,
+        freq1: 0.0038 + rand() * 0.0022,
+        phase1: rand() * Math.PI * 2,
+        amp2: 14 + rand() * 16,
+        freq2: 0.009 + rand() * 0.004,
+        phase2: rand() * Math.PI * 2,
+        halfWidth: 21 + rand() * 7,
+      });
+      if (rand() < 0.35) {
+        // Optional flanking N-S stream
+        rivers.push({
+          axis: 'ns',
+          offset: (rand() < 0.5 ? -1 : 1) * (340 + rand() * 160),
+          amp1: 35 + rand() * 35,
+          freq1: 0.0048 + rand() * 0.002,
+          phase1: rand() * Math.PI * 2,
+          amp2: 12,
+          freq2: 0.01,
+          phase2: rand() * Math.PI * 2,
+          halfWidth: 18,
+        });
+      }
+    } else {
+      rivers.push({
+        axis: 'ns',
+        offset: (rand() - 0.5) * 280,
+        amp1: 48 + rand() * 45,
+        freq1: 0.0042 + rand() * 0.0024,
+        phase1: rand() * Math.PI * 2,
+        amp2: 16 + rand() * 14,
+        freq2: 0.0095 + rand() * 0.004,
+        phase2: rand() * Math.PI * 2,
+        halfWidth: 22 + rand() * 6,
+      });
+    }
+
+    const hills: RandomHill[] = [];
+    const hillCount = 6 + Math.floor(rand() * 4);
+    for (let i = 0; i < hillCount; i++) {
+      hills.push({
+        x: (rand() - 0.5) * 1250,
+        z: (rand() - 0.5) * 900,
+        rx: 120 + rand() * 140,
+        rz: 100 + rand() * 120,
+        height: 24 + rand() * 30,
+      });
+    }
+
+    const hasLake = rand() < 0.45;
+    const lakeX = (rand() < 0.5 ? -1 : 1) * (360 + rand() * 200);
+    const lakeZ = (rand() - 0.5) * 220;
+    const lakeR = 78 + rand() * 42;
+
+    return { seed, title, biome, rivers, hills, hasLake, lakeX, lakeZ, lakeR };
+  }
+
+  public rebuild(battlefield: BattlefieldId, randomSeed?: number): void {
     this.battlefield = battlefield;
+    if (battlefield === 'random') {
+      this.randomConfig = Terrain.generateRandomConfig(
+        randomSeed ?? Math.floor(1000 + Math.random() * 8999)
+      );
+      this.activeRivers = this.randomConfig.rivers;
+    } else {
+      this.randomConfig = null;
+      this.activeRivers = this.getHistoricRivers(battlefield);
+    }
+
     if (this.mesh) {
       this.scene.remove(this.mesh);
       this.mesh.geometry.dispose();
       (this.mesh.material as THREE.Material).dispose();
+    }
+    if (this.waterMesh) {
+      this.scene.remove(this.waterMesh);
+      this.waterMesh.geometry.dispose();
+      (this.waterMesh.material as THREE.Material).dispose();
     }
 
     const step = this.size / this.segments;
@@ -101,24 +242,57 @@ export class Terrain {
     const visPositions = new Float32Array(triCount * 9);
     const visColors = new THREE.Float32BufferAttribute(new Float32Array(triCount * 9), 3);
 
-    // Per-battlefield palette
+    const effectiveBiome =
+      battlefield === 'random'
+        ? this.randomConfig!.biome
+        : battlefield === 'waterloo'
+          ? 'summer'
+          : battlefield === 'borodino'
+            ? 'autumn'
+            : 'winter';
+
     const colLow = new THREE.Color(
-      battlefield === 'waterloo' ? '#3d6630' : battlefield === 'borodino' ? '#6c6a38' : '#4f6138'
+      effectiveBiome === 'summer'
+        ? '#3d6630'
+        : effectiveBiome === 'autumn'
+          ? '#6c6a38'
+          : effectiveBiome === 'dawn'
+            ? '#4c6642'
+            : '#4f6138'
     );
     const colMid = new THREE.Color(
-      battlefield === 'waterloo' ? '#5e8842' : battlefield === 'borodino' ? '#91874d' : '#6e804b'
+      effectiveBiome === 'summer'
+        ? '#5e8842'
+        : effectiveBiome === 'autumn'
+          ? '#91874d'
+          : effectiveBiome === 'dawn'
+            ? '#748454'
+            : '#6e804b'
     );
     const colField = new THREE.Color(
-      battlefield === 'waterloo' ? '#b09a52' : battlefield === 'borodino' ? '#a68c4c' : '#8e8357'
+      effectiveBiome === 'summer'
+        ? '#b09a52'
+        : effectiveBiome === 'autumn'
+          ? '#a68c4c'
+          : effectiveBiome === 'dawn'
+            ? '#a38d5e'
+            : '#8e8357'
     );
     const colHigh = new THREE.Color(
-      battlefield === 'waterloo' ? '#7b9958' : battlefield === 'borodino' ? '#aba06e' : '#a0aa90'
+      effectiveBiome === 'summer'
+        ? '#7b9958'
+        : effectiveBiome === 'autumn'
+          ? '#aba06e'
+          : effectiveBiome === 'dawn'
+            ? '#9a9e82'
+            : '#a0aa90'
     );
     const colSnow = new THREE.Color('#dbe3e1');
     const colRoad = new THREE.Color('#7a6850');
     const colCobble = new THREE.Color('#8e877b');
-    const colFrozenPond = new THREE.Color('#85adc7');
-    const colBrook = new THREE.Color('#4f7891');
+    const colFrozenPond = new THREE.Color('#8bb6d1');
+    const colRiverbed = new THREE.Color('#3b463d');
+    const colBankMud = new THREE.Color('#665845');
     const tmpCol = new THREE.Color();
 
     const p0 = new THREE.Vector3();
@@ -149,11 +323,13 @@ export class Terrain {
       const avgY = (p0.y + p1.y + p2.y) / 3;
       const avgZ = (p0.z + p1.z + p2.z) / 3;
 
-      if (this.isOnFrozenPond(avgX, avgZ) && avgY < -4.2) {
+      if (this.isOnFrozenPond(avgX, avgZ) && avgY < -0.5) {
         tmpCol.copy(colFrozenPond);
         tmpCol.offsetHSL(0, 0, (hash2(t * 0.13, avgX) - 0.5) * 0.08);
-      } else if (this.isInStream(avgX, avgZ) && avgY < 0.8) {
-        tmpCol.copy(colBrook);
+      } else if (avgY < this.waterLevel - 0.6) {
+        tmpCol.copy(colRiverbed);
+      } else if (avgY < this.waterLevel + 1.4 && this.getRiverDistance(avgX, avgZ) < 42) {
+        tmpCol.copy(colBankMud).lerp(colLow, THREE.MathUtils.clamp((avgY - this.waterLevel) / 1.4, 0, 1));
       } else {
         const hNorm = THREE.MathUtils.clamp((avgY + 14) / 64, 0, 1);
         if (hNorm < 0.36) {
@@ -163,7 +339,7 @@ export class Terrain {
         } else {
           tmpCol
             .copy(colHigh)
-            .lerp(battlefield === 'austerlitz' ? colSnow : colField, (hNorm - 0.72) / 0.28);
+            .lerp(effectiveBiome === 'winter' ? colSnow : colField, (hNorm - 0.72) / 0.28);
         }
 
         const fieldNoise = noise2D(avgX * 0.0055 + 14.3, avgZ * 0.0055 - 6.1);
@@ -171,11 +347,14 @@ export class Terrain {
           tmpCol.lerp(colField, THREE.MathUtils.smoothstep(fieldNoise, 0.56, 0.76) * 0.52);
         }
 
-        if (battlefield === 'austerlitz') {
+        if (effectiveBiome === 'winter') {
           const snowNoise = noise2D(avgX * 0.012 + 9.2, avgZ * 0.012 - 4.7);
           if (snowNoise > 0.56 && avgY > 18.0) {
             tmpCol.lerp(colSnow, THREE.MathUtils.smoothstep(snowNoise, 0.56, 0.76) * 0.72);
           }
+        }
+
+        if (battlefield === 'austerlitz') {
           const cityDist = Math.hypot(avgX - 12, avgZ + 10);
           if (cityDist < 62) tmpCol.lerp(colCobble, (1 - cityDist / 62) * 0.65);
         }
@@ -215,6 +394,155 @@ export class Terrain {
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = true;
     this.scene.add(this.mesh);
+
+    this.buildWaterPlane(effectiveBiome);
+  }
+
+  private getHistoricRivers(bf: BattlefieldId): RiverSpec[] {
+    if (bf === 'waterloo') {
+      // Lasne River winding East-West through the central-south valley!
+      return [
+        {
+          axis: 'ew',
+          offset: 68,
+          amp1: 42,
+          freq1: 0.0044,
+          phase1: 0.5,
+          amp2: 14,
+          freq2: 0.011,
+          phase2: 1.2,
+          halfWidth: 22,
+        },
+      ];
+    }
+    if (bf === 'borodino') {
+      // Kolocha River winding East-West separating the northern ridge from the central redoubt!
+      return [
+        {
+          axis: 'ew',
+          offset: -115,
+          amp1: 44,
+          freq1: 0.0048,
+          phase1: 0.2,
+          amp2: 14,
+          freq2: 0.01,
+          phase2: 2.1,
+          halfWidth: 23,
+        },
+      ];
+    }
+    // Austerlitz 1805: Goldbach River winding North-South on the western sector + East-West Santon stream!
+    return [
+      {
+        axis: 'ns',
+        offset: -325,
+        amp1: 48,
+        freq1: 0.0058,
+        phase1: 0,
+        amp2: 14,
+        freq2: 0.013,
+        phase2: 0.8,
+        halfWidth: 22,
+      },
+    ];
+  }
+
+  private buildWaterPlane(biome: RandomBiome): void {
+    // Subdivided shimmering water surface at y = waterLevel (covers all carved river channels & lakes!)
+    const waterGeo = new THREE.PlaneGeometry(this.size - 40, this.size - 40, 96, 96);
+    waterGeo.rotateX(-Math.PI * 0.5);
+
+    const waterColor =
+      biome === 'winter'
+        ? '#265c7a'
+        : biome === 'autumn'
+          ? '#2c5c6e'
+          : biome === 'dawn'
+            ? '#2e637f'
+            : '#226688';
+
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: waterColor,
+      roughness: 0.16,
+      metalness: 0.32,
+      transparent: true,
+      opacity: 0.84,
+      flatShading: true,
+    });
+    this.sky.applyHeightFog(waterMat);
+
+    this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    this.waterMesh.position.y = this.waterLevel;
+    this.waterMesh.receiveShadow = true;
+    this.scene.add(this.waterMesh);
+  }
+
+  public updateWater(dt: number): void {
+    if (!this.waterMesh) return;
+    this.waterTime += dt;
+    // Gentle subtle vertical water swell so sunlight glints softly across rivers & lakes!
+    this.waterMesh.position.y = this.waterLevel + Math.sin(this.waterTime * 1.6) * 0.08;
+  }
+
+  public evalRiverCenter(r: RiverSpec, alongCoord: number): number {
+    return (
+      r.offset +
+      Math.sin(alongCoord * r.freq1 + r.phase1) * r.amp1 +
+      Math.cos(alongCoord * r.freq2 + r.phase2) * r.amp2
+    );
+  }
+
+  public evalRiverSlope(r: RiverSpec, alongCoord: number): number {
+    return (
+      Math.cos(alongCoord * r.freq1 + r.phase1) * r.amp1 * r.freq1 -
+      Math.sin(alongCoord * r.freq2 + r.phase2) * r.amp2 * r.freq2
+    );
+  }
+
+  public getRiverDistance(x: number, z: number): number {
+    let minD = Infinity;
+    for (const r of this.activeRivers) {
+      const d =
+        r.axis === 'ns'
+          ? Math.abs(x - this.evalRiverCenter(r, z))
+          : Math.abs(z - this.evalRiverCenter(r, x));
+      if (d < minD) minD = d;
+    }
+    return minD;
+  }
+
+  /**
+   * Finds the nearest river crossing geometry for snapping pontoon bridges cleanly from bank to bank!
+   */
+  public getNearestRiverCrossing(
+    x: number,
+    z: number
+  ): { x: number; z: number; angle: number; spanLength: number; dist: number } | null {
+    let best: { x: number; z: number; angle: number; spanLength: number; dist: number } | null =
+      null;
+
+    for (const r of this.activeRivers) {
+      if (r.axis === 'ns') {
+        const cx = this.evalRiverCenter(r, z);
+        const dist = Math.abs(x - cx);
+        if (!best || dist < best.dist) {
+          const dxdz = this.evalRiverSlope(r, z);
+          // River tangent is (dxdz, 1), so perpendicular crossing vector is (1, -dxdz)
+          const angle = Math.atan2(1, -dxdz);
+          best = { x: cx, z, angle, spanLength: r.halfWidth * 2 + 24, dist };
+        }
+      } else {
+        const cz = this.evalRiverCenter(r, x);
+        const dist = Math.abs(z - cz);
+        if (!best || dist < best.dist) {
+          const dzdx = this.evalRiverSlope(r, x);
+          // River tangent is (1, dzdx), so perpendicular crossing vector is (-dzdx, 1)
+          const angle = Math.atan2(-dzdx, 1);
+          best = { x, z: cz, angle, spanLength: r.halfWidth * 2 + 24, dist };
+        }
+      }
+    }
+    return best;
   }
 
   public isOnFrozenPond(x: number, z: number): boolean {
@@ -225,15 +553,24 @@ export class Terrain {
   }
 
   public isInStream(x: number, z: number): boolean {
-    if (this.battlefield === 'austerlitz') {
-      const brookX = -325 + Math.sin(z * 0.0065) * 48;
-      return Math.abs(x - brookX) < 16;
+    for (const r of this.activeRivers) {
+      const d =
+        r.axis === 'ns'
+          ? Math.abs(x - this.evalRiverCenter(r, z))
+          : Math.abs(z - this.evalRiverCenter(r, x));
+      if (d < r.halfWidth) return true;
     }
-    if (this.battlefield === 'borodino') {
-      const kolochaZ = -310 + Math.sin(x * 0.005) * 42;
-      return Math.abs(z - kolochaZ) < 18;
+    if (this.randomConfig?.hasLake) {
+      if (Math.hypot(x - this.randomConfig.lakeX, z - this.randomConfig.lakeZ) < this.randomConfig.lakeR) {
+        return true;
+      }
     }
     return false;
+  }
+
+  public isDeepWater(x: number, z: number): boolean {
+    if (this.isOnFrozenPond(x, z)) return false;
+    return this.getHeightAt(x, z) < this.waterLevel - 0.85;
   }
 
   // Alias preserved for compatibility
@@ -242,52 +579,60 @@ export class Terrain {
   }
 
   private computeHeight(x: number, z: number): number {
-    const roll1 = (noise2D(x * 0.0025 + 3.1, z * 0.0025 - 2.4) - 0.5) * 20;
-    const roll2 = (noise2D(x * 0.0075 - 7.5, z * 0.0075 + 5.2) - 0.5) * 7.5;
-    const detail = (noise2D(x * 0.022, z * 0.022) - 0.5) * 1.4;
+    const seedOff = this.randomConfig ? (this.randomConfig.seed % 997) * 0.13 : 0;
+    const roll1 = (noise2D(x * 0.0025 + 3.1 + seedOff, z * 0.0025 - 2.4 - seedOff) - 0.5) * 18;
+    const roll2 = (noise2D(x * 0.0075 - 7.5 + seedOff, z * 0.0075 + 5.2) - 0.5) * 6.8;
+    const detail = (noise2D(x * 0.022, z * 0.022) - 0.5) * 1.2;
 
-    let h = roll1 + roll2 + detail;
+    let h = roll1 + roll2 + detail + 8.5;
 
-    if (this.battlefield === 'waterloo') {
-      // Mont-Saint-Jean northern defensive ridge (+40m) vs La Belle Alliance southern French ridge (+38m)
-      const msjRidge = Math.exp(-Math.pow((z + 220) / 115, 2)) * 40.0;
-      const belleRidge = Math.exp(-Math.pow((z - 250) / 115, 2)) * 38.0;
-      const valley = Math.exp(-Math.pow(z / 120, 2)) * -12.0;
-      // Slight central knoll for La Haye Sainte & western Hougoumont hollow
-      const lhsKnoll = Math.exp(-((x - 10) ** 2 + (z + 20) ** 2) / (85 * 85)) * 12.0;
+    if (this.battlefield === 'random' && this.randomConfig) {
+      // Gentle opposing deployment ridges + procedural hills
+      h += Math.exp(-Math.pow((z - 330) / 150, 2)) * 22;
+      h += Math.exp(-Math.pow((z + 330) / 150, 2)) * 22;
+      for (const hill of this.randomConfig.hills) {
+        const d2 = ((x - hill.x) / hill.rx) ** 2 + ((z - hill.z) / hill.rz) ** 2;
+        h += Math.exp(-d2) * hill.height;
+      }
+      if (this.randomConfig.hasLake) {
+        const ld = Math.hypot(x - this.randomConfig.lakeX, z - this.randomConfig.lakeZ);
+        if (ld < this.randomConfig.lakeR * 1.55) {
+          const t = 1 - THREE.MathUtils.smoothstep(ld, this.randomConfig.lakeR * 0.72, this.randomConfig.lakeR * 1.55);
+          h = THREE.MathUtils.lerp(h, this.waterLevel - 8.5, t);
+        }
+      }
+    } else if (this.battlefield === 'waterloo') {
+      const msjRidge = Math.exp(-Math.pow((z + 220) / 115, 2)) * 36.0;
+      const belleRidge = Math.exp(-Math.pow((z - 250) / 115, 2)) * 35.0;
+      const valley = Math.exp(-Math.pow(z / 120, 2)) * -8.0;
+      const lhsKnoll = Math.exp(-((x - 10) ** 2 + (z + 20) ** 2) / (85 * 85)) * 14.0;
       h += msjRidge + belleRidge + valley + lhsKnoll;
     } else if (this.battlefield === 'borodino') {
-      // Central Raevsky Great Redoubt Hill (+44m) + Southern Bagration Fleches ridge (+36m) + Kolocha ravine
-      const raevsky = Math.exp(-((x - 15) ** 2 + (z + 40) ** 2) / (165 * 165)) * 44.0;
-      const fleches = Math.exp(-(((x + 210) / 1.3) ** 2 + (z - 110) ** 2) / (125 * 125)) * 36.0;
-      const utitsa = Math.exp(-((x - 320) ** 2 + (z - 160) ** 2) / (115 * 115)) * 34.0;
-      const kolochaZ = -310 + Math.sin(x * 0.005) * 42;
-      const ravine = Math.exp(-Math.pow((z - kolochaZ) / 48, 2)) * -16.0;
-      h += raevsky + fleches + utitsa + ravine;
+      const raevsky = Math.exp(-((x - 15) ** 2 + (z + 40) ** 2) / (165 * 165)) * 40.0;
+      const fleches = Math.exp(-(((x + 210) / 1.3) ** 2 + (z - 110) ** 2) / (125 * 125)) * 32.0;
+      const utitsa = Math.exp(-((x - 320) ** 2 + (z - 160) ** 2) / (115 * 115)) * 30.0;
+      h += raevsky + fleches + utitsa;
     } else {
       // Austerlitz 1805
       const pratzenDist = Math.hypot((x - 12) / 1.5, (z + 10) / 1.1);
-      const pratzenHill = Math.exp(-(pratzenDist * pratzenDist) / (210 * 210)) * 50.0;
+      const pratzenHill = Math.exp(-(pratzenDist * pratzenDist) / (210 * 210)) * 46.0;
       const santonDist = Math.hypot(x + 410, z + 335);
-      const santonHill = Math.exp(-(santonDist * santonDist) / (135 * 135)) * 46.0;
+      const santonHill = Math.exp(-(santonDist * santonDist) / (135 * 135)) * 42.0;
       const vinoDist = Math.hypot((x - 365) / 1.35, z + 295);
-      const vinoHill = Math.exp(-(vinoDist * vinoDist) / (155 * 155)) * 42.0;
+      const vinoHill = Math.exp(-(vinoDist * vinoDist) / (155 * 155)) * 38.0;
       const frenchRidgeDist = Math.hypot((x - 10) / 2.4, (z - 335) / 0.9);
-      const frenchRidge = Math.exp(-(frenchRidgeDist * frenchRidgeDist) / (135 * 135)) * 34.0;
+      const frenchRidge = Math.exp(-(frenchRidgeDist * frenchRidgeDist) / (135 * 135)) * 30.0;
       const coalRidgeDist = Math.hypot((x - 10) / 2.4, (z + 345) / 0.9);
-      const coalRidge = Math.exp(-(coalRidgeDist * coalRidgeDist) / (135 * 135)) * 35.0;
-
-      const brookX = -325 + Math.sin(z * 0.0065) * 48;
-      const brookDip = Math.exp(-Math.pow((x - brookX) / 48, 2)) * -15.5;
+      const coalRidge = Math.exp(-(coalRidgeDist * coalRidgeDist) / (135 * 135)) * 31.0;
 
       const satchanDist = Math.hypot((x - 355) / 1.4, z - 255);
       const menitzDist = Math.hypot((x - 485) / 1.45, z - 445);
       const pondDip =
-        Math.exp(-(satchanDist * satchanDist) / (140 * 140)) * -18.0 +
-        Math.exp(-(menitzDist * menitzDist) / (125 * 125)) * -16.5;
+        Math.exp(-(satchanDist * satchanDist) / (140 * 140)) * -24.0 +
+        Math.exp(-(menitzDist * menitzDist) / (125 * 125)) * -22.5;
 
-      const southValley = Math.exp(-Math.pow((z - 165) / 62, 2)) * -10.5;
-      const northValley = Math.exp(-Math.pow((z + 180) / 62, 2)) * -10.0;
+      const southValley = Math.exp(-Math.pow((z - 165) / 62, 2)) * -7.5;
+      const northValley = Math.exp(-Math.pow((z + 180) / 62, 2)) * -7.0;
 
       h +=
         pratzenHill +
@@ -295,7 +640,6 @@ export class Terrain {
         vinoHill +
         frenchRidge +
         coalRidge +
-        brookDip +
         pondDip +
         southValley +
         northValley;
@@ -307,7 +651,20 @@ export class Terrain {
       }
 
       if (satchanDist < 142 || menitzDist < 125) {
-        if (h < -5.8) h = -6.4;
+        if (h < -0.6) h = -1.18;
+      }
+    }
+
+    // Carve deep, unmistakable water channels for every active river!
+    for (const r of this.activeRivers) {
+      const d =
+        r.axis === 'ns'
+          ? Math.abs(x - this.evalRiverCenter(r, z))
+          : Math.abs(z - this.evalRiverCenter(r, x));
+      const bankOuter = r.halfWidth * 1.9;
+      if (d < bankOuter) {
+        const carveT = 1 - THREE.MathUtils.smoothstep(d, r.halfWidth * 0.62, bankOuter);
+        h = THREE.MathUtils.lerp(h, this.waterLevel - 8.2, carveT);
       }
     }
 
@@ -362,6 +719,15 @@ export class Terrain {
     const img = ctx.createImageData(w, h);
     const data = img.data;
 
+    const effectiveBiome =
+      this.battlefield === 'random'
+        ? this.randomConfig!.biome
+        : this.battlefield === 'waterloo'
+          ? 'summer'
+          : this.battlefield === 'borodino'
+            ? 'autumn'
+            : 'winter';
+
     for (let py = 0; py < h; py++) {
       const wz = (py / h - 0.5) * this.size;
       for (let px = 0; px < w; px++) {
@@ -372,24 +738,29 @@ export class Terrain {
         let g = 100;
         let b = 64;
 
-        if (this.isOnFrozenPond(wx, wz) && elev < -4.5) {
-          r = 128;
-          g = 175;
-          b = 205;
-        } else if (this.isInStream(wx, wz) && elev < 1.0) {
-          r = 78;
-          g = 122;
-          b = 152;
+        if (this.isOnFrozenPond(wx, wz) && elev < -0.5) {
+          r = 140;
+          g = 186;
+          b = 216;
+        } else if (elev < this.waterLevel - 0.2) {
+          // Deep crisp river / lake water on minimap!
+          r = 42;
+          g = 112;
+          b = 156;
         } else {
-          const t = THREE.MathUtils.clamp((elev + 14) / 64, 0, 1);
-          if (this.battlefield === 'waterloo') {
+          const t = THREE.MathUtils.clamp((elev + 10) / 64, 0, 1);
+          if (effectiveBiome === 'summer') {
             r = Math.round(52 + t * 110);
             g = Math.round(92 + t * 105);
             b = Math.round(45 + t * 70);
-          } else if (this.battlefield === 'borodino') {
+          } else if (effectiveBiome === 'autumn') {
             r = Math.round(98 + t * 105);
             g = Math.round(92 + t * 90);
             b = Math.round(52 + t * 70);
+          } else if (effectiveBiome === 'dawn') {
+            r = Math.round(78 + t * 112);
+            g = Math.round(92 + t * 98);
+            b = Math.round(58 + t * 78);
           } else {
             r = Math.round(64 + t * 140);
             g = Math.round(82 + t * 124);
