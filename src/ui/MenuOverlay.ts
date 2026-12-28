@@ -60,7 +60,7 @@ export class MenuOverlay {
         EMPEROR'S FIELD
       </h1>
       <div style="font-size: 12px; color: #c9d4de; margin-bottom: 18px; font-family: 'Segoe UI', sans-serif;">
-        38 Regiments · Up to 6,450 Soldiers · 1-on-1 Combat, Recoiling Artillery, Fog of War &amp; Mounted Generals
+        64 Formations · 96 Cannons · Up to 9,100 Soldiers · Demi-Brigades, Battalions, Cavalry Corps &amp; Marshals
       </div>
     `;
 
@@ -140,9 +140,9 @@ export class MenuOverlay {
     const scaleGrp = makeOptionGroup('ARMY SCALE (SOLDIERS)');
     const scaleBtns = new Map<ArmyScale, HTMLButtonElement>();
     for (const [sc, label] of [
-      ['standard', '2,800'],
-      ['grand', '4,500'],
-      ['epic', '6,450'],
+      ['standard', '4,000'],
+      ['grand', '6,300'],
+      ['epic', '9,100'],
     ] as const) {
       const b = document.createElement('button');
       b.textContent = label;

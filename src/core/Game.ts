@@ -98,6 +98,7 @@ export class Game {
       this.environment.forestZones,
       {
         onSelectRegiment: (id, additive) => this.battle.selectRegimentById(id, additive),
+        onSelectByType: (type, additive) => this.battle.selectRegimentsByType(type, additive),
         onFocusRegiment: (id) => {
           const reg = this.battle.regiments.find((r) => r.id === id);
           if (reg) this.tacticalCamera.focusOn(reg.center.x, reg.center.z, 36);
@@ -332,8 +333,11 @@ export class Game {
       } else if (e.code.startsWith('Digit')) {
         const num = Number(e.code.replace('Digit', ''));
         if (num >= 1 && num <= 9) {
-          const offset = this.battle.playerFaction === 'french' ? 0 : 19;
-          this.battle.selectRegimentById(offset + num, e.shiftKey);
+          const own = this.battle.regiments.filter(
+            (r) => r.faction === this.battle.playerFaction && !r.inReserve
+          );
+          const pick = own[num - 1];
+          if (pick) this.battle.selectRegimentById(pick.id, e.shiftKey);
         }
       }
     });
@@ -355,15 +359,15 @@ export class Game {
 
     let focusPos: THREE.Vector3;
     if ((!this.battle.battleActive && !this.battle.deploymentPhase) || this.battle.winner) {
-      this.menuOrbitAngle += dt * 0.075;
-      const radius = 360;
+      this.menuOrbitAngle += dt * 0.065;
+      const radius = 500;
       this.camera.position.set(
-        12 + Math.cos(this.menuOrbitAngle) * radius,
-        155,
-        -10 + Math.sin(this.menuOrbitAngle) * radius
+        Math.cos(this.menuOrbitAngle) * radius,
+        215,
+        Math.sin(this.menuOrbitAngle) * radius
       );
-      this.camera.lookAt(12, 38, -10);
-      focusPos = new THREE.Vector3(12, 38, -10);
+      this.camera.lookAt(0, 32, 0);
+      focusPos = new THREE.Vector3(0, 32, 0);
     } else {
       if (this.tacticalCamera.followingRegimentId !== null) {
         const followed = this.battle.regiments.find(

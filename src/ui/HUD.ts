@@ -10,6 +10,7 @@ import { CityZone, ForestZone } from '../world/Environment';
 
 export interface HUDCallbacks {
   onSelectRegiment: (id: number, additive: boolean) => void;
+  onSelectByType: (type: UnitType, additive: boolean) => void;
   onFocusRegiment: (id: number) => void;
   onSelectAll: () => void;
   onCharge: () => void;
@@ -317,15 +318,15 @@ export class HUD {
     const orderBar = document.createElement('div');
     orderBar.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;pointer-events:auto;';
 
-    const makeCmdBtn = (label: string, accent: string, onClick: () => void) => {
+    const makeCmdBtn = (label: string, accent: string, onClick: (e: MouseEvent) => void) => {
       const b = document.createElement('button');
       b.textContent = label;
       b.style.cssText = `
         cursor: pointer;
-        padding: 5px 9px;
+        padding: 4px 8px;
         font-size: 10px;
         font-weight: 700;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.06em;
         color: #f4ece0;
         background: rgba(15, 22, 34, 0.86);
         border: 1px solid ${accent};
@@ -333,7 +334,7 @@ export class HUD {
         backdrop-filter: blur(4px);
       `;
       b.onmousedown = (e) => e.stopPropagation();
-      b.onclick = onClick;
+      b.onclick = (e) => onClick(e);
       return b;
     };
 
@@ -344,6 +345,10 @@ export class HUD {
 
     orderBar.append(
       makeCmdBtn('ALL [SPC]', '#6ea8ff', () => this.callbacks.onSelectAll()),
+      makeCmdBtn('⚔ INF', '#7aaeff', (e) => this.callbacks.onSelectByType('infantry', e.shiftKey)),
+      makeCmdBtn('♞ CAV', '#f0a65a', (e) => this.callbacks.onSelectByType('cavalry', e.shiftKey)),
+      makeCmdBtn('✹ ART', '#ff8052', (e) => this.callbacks.onSelectByType('artillery', e.shiftKey)),
+      makeCmdBtn('★ GEN', '#f5cc5a', (e) => this.callbacks.onSelectByType('general', e.shiftKey)),
       makeCmdBtn('CHARGE [C]', '#ff6b5e', () => this.callbacks.onCharge()),
       makeCmdBtn('HOLD [H]', '#f3d27d', () => this.callbacks.onHold()),
       makeCmdBtn('LINE [Z]', '#7ef5e8', () => this.callbacks.onSetFormation('line')),
@@ -358,7 +363,7 @@ export class HUD {
 
     this.cardsRow = document.createElement('div');
     this.cardsRow.style.cssText =
-      'display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-start;pointer-events:auto;';
+      'display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-start;pointer-events:auto;max-height:112px;overflow-y:auto;padding:2px 4px 2px 0;';
 
     bottomDock.append(orderBar, this.cardsRow);
 
@@ -588,15 +593,15 @@ export class HUD {
         banner.style.cssText = `
           position: absolute;
           transform: translate(-50%, -100%);
-          padding: 2px 7px;
-          border-radius: 5px;
-          font-size: 10px;
+          padding: 1px 5px;
+          border-radius: 4px;
+          font-size: 9px;
           font-weight: 700;
-          letter-spacing: 0.04em;
+          letter-spacing: 0.03em;
           white-space: nowrap;
           pointer-events: auto;
           cursor: pointer;
-          box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+          box-shadow: 0 2px 6px rgba(0,0,0,0.5);
         `;
         if (isPlayerUnit) {
           banner.onmousedown = (e) => e.stopPropagation();
@@ -673,9 +678,9 @@ export class HUD {
           card = document.createElement('button');
           card.style.cssText = `
             cursor: pointer;
-            width: 78px;
-            padding: 4px 5px;
-            border-radius: 5px;
+            width: 66px;
+            padding: 3px 4px;
+            border-radius: 4px;
             text-align: left;
             color: #f4ece0;
             font-family: 'Segoe UI', sans-serif;
@@ -804,11 +809,13 @@ export class HUD {
     card.style.transform = r.selected ? 'translateY(-3px)' : 'none';
 
     const shortName = r.name
+      .replace(' Demi-Brigade', ' D-B')
       .replace(' Battalion', '')
       .replace(' Infantry', '')
       .replace(' Battery', '')
-      .replace(' & Guard Staff', '')
-      .replace(' & Tsar Staff', '');
+      .replace(' & Imperial Staff', ' HQ')
+      .replace(' & III Corps', ' III')
+      .replace(' & Staff', ' HQ');
 
     const badge = r.shattered
       ? '💀'

@@ -53,7 +53,7 @@ export class TacticalCamera {
     // Smooth zoom that works well with both discrete mouse wheels and trackpads
     const clampedDelta = THREE.MathUtils.clamp(e.deltaY, -140, 140);
     const factor = Math.exp(clampedDelta * 0.0018);
-    this.desiredDistance = THREE.MathUtils.clamp(this.desiredDistance * factor, 9, 520);
+    this.desiredDistance = THREE.MathUtils.clamp(this.desiredDistance * factor, 9, 780);
   };
 
   private onMouseDown = (e: MouseEvent): void => {
@@ -121,7 +121,7 @@ export class TacticalCamera {
     this.desiredTarget.x = THREE.MathUtils.clamp(x, -880, 880);
     this.desiredTarget.z = THREE.MathUtils.clamp(z, -880, 880);
     if (zoomTo !== undefined) {
-      this.desiredDistance = THREE.MathUtils.clamp(zoomTo, 9, 520);
+      this.desiredDistance = THREE.MathUtils.clamp(zoomTo, 9, 780);
     }
   }
 
@@ -145,10 +145,10 @@ export class TacticalCamera {
 
   public resetOverview(forCoalition = false): void {
     this.followingRegimentId = null;
-    this.desiredTarget.set(12, 26, forCoalition ? -220 : 220);
+    this.desiredTarget.set(0, 26, forCoalition ? -245 : 245);
     this.desiredYaw = forCoalition ? Math.PI : 0;
     this.pitchOffset = 0;
-    this.desiredDistance = 225;
+    this.desiredDistance = 320;
   }
 
   public update(dt: number, allowEdgePan = true): void {
@@ -161,7 +161,7 @@ export class TacticalCamera {
       this.desiredDistance = Math.max(9, this.desiredDistance * Math.exp(-1.5 * dt));
     }
     if (this.keysDown.has('Minus') || this.keysDown.has('NumpadSubtract')) {
-      this.desiredDistance = Math.min(520, this.desiredDistance * Math.exp(1.5 * dt));
+      this.desiredDistance = Math.min(780, this.desiredDistance * Math.exp(1.5 * dt));
     }
 
     // Pan with WASD / Arrow keys
