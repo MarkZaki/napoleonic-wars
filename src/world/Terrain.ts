@@ -218,6 +218,29 @@ export class Terrain {
       }
     }
 
+    // 2-pass gentle elevation smoothing so hills & ridges have believable, silky slopes (zero triangle kinks!)
+    const tmpHeights = new Float32Array(this.heights.length);
+    for (let pass = 0; pass < 2; pass++) {
+      tmpHeights.set(this.heights);
+      for (let iz = 1; iz < this.segments; iz++) {
+        for (let ix = 1; ix < this.segments; ix++) {
+          const idx = iz * this.stride + ix;
+          const wx = -this.halfSize + ix * step;
+          const wz = -this.halfSize + iz * step;
+          // Preserve crisp flat frozen ponds on Austerlitz
+          if (this.isOnFrozenPond(wx, wz)) continue;
+          const c = tmpHeights[idx];
+          const avg =
+            (tmpHeights[idx - 1] +
+              tmpHeights[idx + 1] +
+              tmpHeights[idx - this.stride] +
+              tmpHeights[idx + this.stride]) *
+            0.25;
+          this.heights[idx] = c * 0.55 + avg * 0.45;
+        }
+      }
+    }
+
     const vertexCount = this.stride * this.stride;
     const gridVerts = new Float32Array(vertexCount * 3);
     for (let iz = 0; iz <= this.segments; iz++) {
@@ -585,9 +608,25 @@ export class Terrain {
     return false;
   }
 
+  /**
+   * Returns true for any point submerged beneath (or right at) the visible 3D water plane,
+   * excluding walkable frozen ponds. Guarantees no soldier ever wades/sinks underwater!
+   */
   public isDeepWater(x: number, z: number): boolean {
     if (this.isOnFrozenPond(x, z)) return false;
-    return this.getHeightAt(x, z) < this.waterLevel - 0.85;
+    return this.getHeightAt(x, z) < this.waterLevel + 0.22;
+  }
+
+  /**
+   * Computes a smooth unit vector pointing directly uphill toward dry shore from (x, z).
+   */
+  public getUphillDir(x: number, z: number): { x: number; z: number } {
+    const e = 8.0;
+    const gx = this.getHeightAt(x + e, z) - this.getHeightAt(x - e, z);
+    const gz = this.getHeightAt(x, z + e) - this.getHeightAt(x, z - e);
+    const len = Math.hypot(gx, gz);
+    if (len < 0.001) return { x: 0, z: 1 };
+    return { x: gx / len, z: gz / len };
   }
 
   // Alias preserved for compatibility
@@ -729,9 +768,10 @@ export class Terrain {
   }
 
   public getDirectionalSlope(x: number, z: number, dirX: number, dirZ: number): number {
-    const h0 = this.getHeightAt(x, z);
-    const h1 = this.getHeightAt(x + dirX * 4, z + dirZ * 4);
-    return (h1 - h0) / 4;
+    // Sample across a 14m span so slope never jitters across individual terrain triangle seams!
+    const hBack = this.getHeightAt(x - dirX * 7, z - dirZ * 7);
+    const hFront = this.getHeightAt(x + dirX * 7, z + dirZ * 7);
+    return (hFront - hBack) / 14;
   }
 
   public getNormalAt(x: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {

@@ -51,6 +51,7 @@ export interface SoldierData {
   slotYawOffset: number;
   pos: THREE.Vector3;
   yaw: number;
+  slopePitch: number;
   hp: number;
   maxHp: number;
   alive: boolean;
@@ -112,6 +113,7 @@ export interface Regiment {
   aimingTimer: number;
   recentCombatTimer: number;
   speed: number;
+  currentSpeed: number;
   range: number;
   flagGroup: THREE.Group;
   selectionRing: THREE.Mesh;
@@ -453,24 +455,48 @@ export class NapoleonicBattle {
   }
 
   private ensureDrySpawn(x: number, z: number): { x: number; z: number } {
-    if (!this.terrain.isDeepWater(x, z) && this.terrain.getRiverDistance(x, z) > 28) {
+    if (!this.terrain.isDeepWater(x, z) && this.terrain.getRiverDistance(x, z) > 54) {
       return { x, z };
     }
-    for (let step = 30; step <= 210; step += 30) {
+    for (let step = 36; step <= 260; step += 32) {
       for (const [dx, dz] of [
         [step, 0],
         [-step, 0],
         [0, step],
         [0, -step],
+        [step * 0.7, step * 0.7],
+        [-step * 0.7, step * 0.7],
+        [step * 0.7, -step * 0.7],
+        [-step * 0.7, -step * 0.7],
       ]) {
-        const nx = THREE.MathUtils.clamp(x + dx, -820, 820);
-        const nz = THREE.MathUtils.clamp(z + dz, -820, 820);
-        if (!this.terrain.isDeepWater(nx, nz) && this.terrain.getRiverDistance(nx, nz) > 30) {
+        const nx = THREE.MathUtils.clamp(x + dx, -830, 830);
+        const nz = THREE.MathUtils.clamp(z + dz, -830, 830);
+        if (!this.terrain.isDeepWater(nx, nz) && this.terrain.getRiverDistance(nx, nz) > 54) {
           return { x: nx, z: nz };
         }
       }
     }
-    return { x, z };
+    return this.pushToDryShore(x, z);
+  }
+
+  /**
+   * Projects any submerged coordinate smoothly uphill onto dry ground (unless supported by an intact bridge).
+   */
+  private pushToDryShore(x: number, z: number): { x: number; z: number } {
+    let px = THREE.MathUtils.clamp(x, -880, 880);
+    let pz = THREE.MathUtils.clamp(z, -880, 880);
+    if (!this.terrain.isDeepWater(px, pz) || this.environment.getBridgeDeckAt(px, pz)) {
+      return { x: px, z: pz };
+    }
+    for (let iter = 0; iter < 14; iter++) {
+      const up = this.terrain.getUphillDir(px, pz);
+      px = THREE.MathUtils.clamp(px + up.x * 6.5, -880, 880);
+      pz = THREE.MathUtils.clamp(pz + up.z * 6.5, -880, 880);
+      if (!this.terrain.isDeepWater(px, pz) || this.environment.getBridgeDeckAt(px, pz)) {
+        break;
+      }
+    }
+    return { x: px, z: pz };
   }
 
   // ─── INTERACTIVE PONTOON BRIDGE BUILDING & DEMOLITION (REQUIRES TROOPS OR ARTILLERY!) ───
@@ -1292,6 +1318,7 @@ export class NapoleonicBattle {
         slotYawOffset: 0,
         pos: new THREE.Vector3(cx, cy, cz),
         yaw,
+        slopePitch: 0,
         hp: hpPerMan,
         maxHp: hpPerMan,
         alive: true,
@@ -1473,6 +1500,7 @@ export class NapoleonicBattle {
       aimingTimer: 0,
       recentCombatTimer: 0,
       speed,
+      currentSpeed: 0,
       range,
       flagGroup,
       selectionRing,
@@ -1489,16 +1517,28 @@ export class NapoleonicBattle {
   }
 
   private snapSoldiersToFormation(reg: Regiment): void {
+    const dryCenter = this.pushToDryShore(reg.center.x, reg.center.z);
+    reg.center.x = dryCenter.x;
+    reg.center.z = dryCenter.z;
+    reg.center.y = this.getWalkableY(reg.center.x, reg.center.z);
+
     const cosY = Math.cos(reg.facingYaw);
     const sinY = Math.sin(reg.facingYaw);
     for (const s of reg.soldiers) {
       if (!s.alive) continue;
-      s.pos.x = reg.center.x + s.slotX * cosY + s.slotZ * sinY;
-      s.pos.z = reg.center.z - s.slotX * sinY + s.slotZ * cosY;
+      let sx = reg.center.x + s.slotX * cosY + s.slotZ * sinY;
+      let sz = reg.center.z - s.slotX * sinY + s.slotZ * cosY;
+      if (this.terrain.isDeepWater(sx, sz) && !this.environment.getBridgeDeckAt(sx, sz)) {
+        const dry = this.pushToDryShore(sx, sz);
+        sx = dry.x;
+        sz = dry.z;
+      }
+      s.pos.x = sx;
+      s.pos.z = sz;
       s.pos.y = this.getWalkableY(s.pos.x, s.pos.z);
       s.yaw = reg.facingYaw + s.slotYawOffset;
+      s.slopePitch = 0;
     }
-    reg.center.y = this.getWalkableY(reg.center.x, reg.center.z);
     reg.flagGroup.position.copy(reg.center);
     reg.selectionRing.position.set(reg.center.x, reg.center.y + 0.55, reg.center.z);
     if (reg.auraRing) reg.auraRing.position.set(reg.center.x, reg.center.y + 0.65, reg.center.z);
@@ -2368,7 +2408,8 @@ export class NapoleonicBattle {
 
       if (this.deploymentPhase) {
         tz = this.clampToDeploymentZ(tz);
-        r.center.set(tx, this.terrain.getHeightAt(tx, tz), tz);
+        const dry = this.pushToDryShore(tx, tz);
+        r.center.set(dry.x, this.getWalkableY(dry.x, dry.z), dry.z);
         r.facingYaw = facingYaw;
         r.desiredFacingYaw = facingYaw;
         r.moveTarget.copy(r.center);
@@ -2418,7 +2459,8 @@ export class NapoleonicBattle {
       selected.forEach((r, idx) => {
         const offset = (idx - (selected.length - 1) * 0.5) * 58;
         const tx = THREE.MathUtils.clamp(cx + offset, -860, 860);
-        r.center.set(tx, this.terrain.getHeightAt(tx, tz), tz);
+        const dry = this.pushToDryShore(tx, tz);
+        r.center.set(dry.x, this.getWalkableY(dry.x, dry.z), dry.z);
         r.facingYaw = defaultYaw;
         r.desiredFacingYaw = defaultYaw;
         r.moveTarget.copy(r.center);
@@ -2991,15 +3033,26 @@ export class NapoleonicBattle {
 
       const nearGeneral = this.isNearFriendlyGeneral(r);
 
-      // ─── ROUTING / RALLYING BEHAVIOR ───
+      // ─── ROUTING / RALLYING BEHAVIOR (AVOIDS WATER & FLEES ALONG DRY LAND/BRIDGES) ───
       if (r.routing) {
         r.order = 'rout';
         const fleeZ = r.faction === 'french' ? 920 : -920;
         const dz = fleeZ - r.center.z;
         const fleeSpd = r.speed * 1.2;
-        r.center.z += Math.sign(dz) * Math.min(Math.abs(dz), fleeSpd * dt);
+        const stepZ = Math.sign(dz) * Math.min(Math.abs(dz), fleeSpd * dt);
+        const candZ = r.center.z + stepZ;
+        if (!this.terrain.isDeepWater(r.center.x, candZ) || this.environment.getBridgeDeckAt(r.center.x, candZ)) {
+          r.center.z = candZ;
+        } else {
+          // Slide sideways along dry bank toward nearest intact bridge or open flank
+          const slideDir = r.center.x >= 0 ? 1 : -1;
+          const candX = THREE.MathUtils.clamp(r.center.x + slideDir * fleeSpd * dt, -880, 880);
+          if (!this.terrain.isDeepWater(candX, r.center.z)) {
+            r.center.x = candX;
+          }
+        }
         r.facingYaw = r.faction === 'french' ? 0 : Math.PI;
-        r.center.y = this.terrain.getHeightAt(r.center.x, r.center.z);
+        r.center.y = this.getWalkableY(r.center.x, r.center.z);
         r.flagGroup.position.copy(r.center);
         r.selectionRing.visible = false;
         r.orderLine.visible = false;
@@ -3258,8 +3311,10 @@ export class NapoleonicBattle {
         if (d > 0.1) {
           const dirX = dx / d;
           const dirZ = dz / d;
+          // Smooth 14m-span physical grade curve (zero sudden triangle-seam speed jerks!)
           const slope = this.terrain.getDirectionalSlope(r.center.x, r.center.z, dirX, dirZ);
-          const slopeMult = slope > 0.08 ? 0.72 : slope < -0.08 ? 1.12 : 1.0;
+          const slopeMult =
+            slope >= 0 ? 1 / (1 + slope * 2.05) : 1 + Math.min(0.22, -slope * 0.55);
 
           const chargeMult =
             r.order === 'charge'
@@ -3267,7 +3322,7 @@ export class NapoleonicBattle {
                 ? 1.45
                 : 1.25
               : 1.0;
-          const moveSpeed =
+          const targetSpeed =
             r.speed *
             formSpeedMult *
             fatigueSpeedMult *
@@ -3276,22 +3331,45 @@ export class NapoleonicBattle {
             slopeMult *
             chargeMult;
 
-          const step = Math.min(d, moveSpeed * dt);
+          // Smooth physical momentum / inertia acceleration!
+          const accelRate = r.type === 'cavalry' || r.type === 'general' ? 3.8 : 4.8;
+          r.currentSpeed = THREE.MathUtils.lerp(
+            r.currentSpeed,
+            targetSpeed,
+            1 - Math.exp(-accelRate * dt)
+          );
+
+          const step = Math.min(d, r.currentSpeed * dt);
           const candX = THREE.MathUtils.clamp(r.center.x + dirX * step, -890, 890);
           const candZ = THREE.MathUtils.clamp(r.center.z + dirZ * step, -890, 890);
 
-          // Prevent regiments from marching into deep water without an intact bridge!
+          // Prevent regiments from marching into water without a bridge; slide cleanly along dry shore if blocked!
           if (!this.terrain.isDeepWater(candX, candZ) || this.environment.getBridgeDeckAt(candX, candZ)) {
             r.center.x = candX;
             r.center.z = candZ;
+          } else {
+            const up = this.terrain.getUphillDir(candX, candZ);
+            // Project desired movement onto the tangent parallel to the shoreline
+            const dot = dirX * up.x + dirZ * up.z;
+            const tanX = dirX - up.x * dot;
+            const tanZ = dirZ - up.z * dot;
+            const tanLen = Math.hypot(tanX, tanZ);
+            if (tanLen > 0.15) {
+              const sx = THREE.MathUtils.clamp(r.center.x + (tanX / tanLen) * step * 0.8, -890, 890);
+              const sz = THREE.MathUtils.clamp(r.center.z + (tanZ / tanLen) * step * 0.8, -890, 890);
+              if (!this.terrain.isDeepWater(sx, sz) || this.environment.getBridgeDeckAt(sx, sz)) {
+                r.center.x = sx;
+                r.center.z = sz;
+              }
+            }
           }
 
-          const turnSpeed = r.type === 'infantry' && r.formation === 'line' ? 1.4 : 4.2;
+          const turnSpeed = r.type === 'infantry' && r.formation === 'line' ? 1.5 : 4.2;
           r.facingYaw = lerpAngle(r.facingYaw, Math.atan2(dx, dz), Math.min(1, dt * turnSpeed));
 
-          // Drain fatigue while charging or marching uphill
+          // Smooth stamina drain while charging or climbing steep grades
           const drain =
-            (r.order === 'charge' ? 5.2 : 1.4) + (slope > 0.06 ? slope * 16 : 0);
+            (r.order === 'charge' ? 5.0 : 1.3) + (slope > 0.05 ? slope * 14 : 0);
           r.stamina = Math.max(0, r.stamina - drain * dt);
 
           // Ambient marching drums / galloping hooves near camera
@@ -3303,7 +3381,8 @@ export class NapoleonicBattle {
           }
         }
       } else {
-        // Recover stamina while halted!
+        // Smooth physical deceleration & stamina recovery while halted!
+        r.currentSpeed = THREE.MathUtils.lerp(r.currentSpeed, 0, 1 - Math.exp(-6 * dt));
         r.stamina = Math.min(100, r.stamina + dt * 4.5);
         if (targetBridge && r.type === 'artillery') {
           const dx = targetBridge.x - r.center.x;
@@ -3319,7 +3398,8 @@ export class NapoleonicBattle {
         }
       }
 
-      r.center.y = this.getWalkableY(r.center.x, r.center.z);
+      const targetCenterY = this.getWalkableY(r.center.x, r.center.z);
+      r.center.y = THREE.MathUtils.lerp(r.center.y, targetCenterY, 1 - Math.exp(-18 * dt));
       r.flagGroup.position.copy(r.center);
       // Fluttering cloth flag motion in winter wind
       const tNow = performance.now() * 0.004 + r.id;
@@ -3355,9 +3435,11 @@ export class NapoleonicBattle {
         autoEnemy && autoEnemy.aliveCount > 0 && r.center.distanceTo(autoEnemy.center) <= 44
           ? autoEnemy
           : null;
+      // Unify soldier catch-up speed with the regiment's real momentum so hills never cause lagging rubber-bands!
+      const soldierFollowSpd = Math.max(r.currentSpeed * 1.48, r.speed * Math.max(1.38, formSpeedMult * 1.45));
       this.stepSoldiersToSlots(
         r,
-        r.speed * Math.max(1.25, formSpeedMult * 1.45),
+        soldierFollowSpd,
         dt,
         engagedEnemy,
         cameraPos
@@ -3622,49 +3704,70 @@ export class NapoleonicBattle {
       let goalSX = tx;
       let goalSZ = tz;
 
-      if (nearBridge && this.terrain.isDeepWater(tx, tz) && !this.environment.getBridgeDeckAt(tx, tz)) {
-        const bSin = Math.sin(nearBridge.angle);
-        const bCos = Math.cos(nearBridge.angle);
-        const relX = tx - nearBridge.x;
-        const relZ = tz - nearBridge.z;
-        const along = THREE.MathUtils.clamp(
-          relX * bSin + relZ * bCos,
-          -nearBridge.length * 0.52,
-          nearBridge.length * 0.52
-        );
-        const across = THREE.MathUtils.clamp(
-          relX * bCos - relZ * bSin,
-          -nearBridge.width * 0.38,
-          nearBridge.width * 0.38
-        );
-        goalSX = nearBridge.x + bSin * along + bCos * across;
-        goalSZ = nearBridge.z + bCos * along - bSin * across;
+      if (this.terrain.isDeepWater(tx, tz) && !this.environment.getBridgeDeckAt(tx, tz)) {
+        if (nearBridge) {
+          const bSin = Math.sin(nearBridge.angle);
+          const bCos = Math.cos(nearBridge.angle);
+          const relX = tx - nearBridge.x;
+          const relZ = tz - nearBridge.z;
+          const along = THREE.MathUtils.clamp(
+            relX * bSin + relZ * bCos,
+            -nearBridge.length * 0.52,
+            nearBridge.length * 0.52
+          );
+          const across = THREE.MathUtils.clamp(
+            relX * bCos - relZ * bSin,
+            -nearBridge.width * 0.38,
+            nearBridge.width * 0.38
+          );
+          goalSX = nearBridge.x + bSin * along + bCos * across;
+          goalSZ = nearBridge.z + bCos * along - bSin * across;
+        } else {
+          // Flank slot falls in water with no bridge nearby -> dress cleanly along the dry shoreline!
+          const drySlot = this.pushToDryShore(tx, tz);
+          goalSX = drySlot.x;
+          goalSZ = drySlot.z;
+        }
       }
+
+      // Emergency dry-shore escape: if a soldier somehow ended up in water, step straight uphill onto dry land!
+      const currentlyWet =
+        this.terrain.isDeepWater(s.pos.x, s.pos.z) && !this.environment.getBridgeDeckAt(s.pos.x, s.pos.z);
 
       let dx = goalSX - s.pos.x;
       let dz = goalSZ - s.pos.z;
       let d = Math.hypot(dx, dz);
 
-      // If straight path for a straggler soldier hits deep water, route them through nearBridge center!
-      if (d > 2.5 && nearBridge) {
-        const probeX = s.pos.x + (dx / d) * Math.min(d, 5.0);
-        const probeZ = s.pos.z + (dz / d) * Math.min(d, 5.0);
-        if (this.terrain.isDeepWater(probeX, probeZ) && !this.environment.getBridgeDeckAt(probeX, probeZ)) {
-          dx = nearBridge.x - s.pos.x;
-          dz = nearBridge.z - s.pos.z;
-          d = Math.hypot(dx, dz);
-        }
-      }
-
-      if (d > 0.15) {
-        const step = Math.min(d, maxSpd * 1.15 * dt);
-        const nx = s.pos.x + (dx / d) * step;
-        const nz = s.pos.z + (dz / d) * step;
-        if (!this.terrain.isDeepWater(nx, nz) || this.environment.getBridgeDeckAt(nx, nz)) {
-          s.pos.x = nx;
-          s.pos.z = nz;
-        }
+      if (currentlyWet) {
+        const up = this.terrain.getUphillDir(s.pos.x, s.pos.z);
+        const step = maxSpd * 1.35 * dt;
+        s.pos.x = THREE.MathUtils.clamp(s.pos.x + up.x * step, -885, 885);
+        s.pos.z = THREE.MathUtils.clamp(s.pos.z + up.z * step, -885, 885);
         s.animPhase += dt * (isMounted ? 14 : 9.5);
+      } else {
+        // If straight path for a straggler soldier hits water, route them through nearBridge center!
+        if (d > 2.5 && nearBridge) {
+          const probeX = s.pos.x + (dx / d) * Math.min(d, 5.0);
+          const probeZ = s.pos.z + (dz / d) * Math.min(d, 5.0);
+          if (this.terrain.isDeepWater(probeX, probeZ) && !this.environment.getBridgeDeckAt(probeX, probeZ)) {
+            dx = nearBridge.x - s.pos.x;
+            dz = nearBridge.z - s.pos.z;
+            d = Math.hypot(dx, dz);
+          }
+        }
+
+        if (d > 0.15) {
+          // Outer-wing wheeling boost so wide lines wheel smoothly over hills without lagging behind!
+          const wheelBoost = d > 10 ? 1.32 : 1.0;
+          const step = Math.min(d, maxSpd * wheelBoost * dt);
+          const nx = s.pos.x + (dx / d) * step;
+          const nz = s.pos.z + (dz / d) * step;
+          if (!this.terrain.isDeepWater(nx, nz) || this.environment.getBridgeDeckAt(nx, nz)) {
+            s.pos.x = nx;
+            s.pos.z = nz;
+          }
+          s.animPhase += dt * (isMounted ? 14 : 9.5);
+        }
       }
 
       // Smoothly deflect individual soldiers around nearby city cottages & church footprints
@@ -3680,8 +3783,20 @@ export class NapoleonicBattle {
         }
       }
 
-      s.pos.y = this.getWalkableY(s.pos.x, s.pos.z);
+      // Smooth vertical ground-following (eliminates jitter/popping over rolling hills!)
+      const targetY = this.getWalkableY(s.pos.x, s.pos.z);
+      s.pos.y = THREE.MathUtils.lerp(s.pos.y, targetY, 1 - Math.exp(-22 * dt));
       s.yaw = lerpAngle(s.yaw, r.facingYaw + s.slotYawOffset, Math.min(1, dt * 8));
+
+      // Compute believable hillside pitch angle for horses & cannons so they tilt cleanly with slopes!
+      if (s.horseIndex >= 0 || s.cannonIndex >= 0) {
+        const fSin = Math.sin(s.yaw);
+        const fCos = Math.cos(s.yaw);
+        const yFront = this.getWalkableY(s.pos.x + fSin * 1.4, s.pos.z + fCos * 1.4);
+        const yBack = this.getWalkableY(s.pos.x - fSin * 1.4, s.pos.z - fCos * 1.4);
+        const targetPitch = THREE.MathUtils.clamp(-Math.atan2(yFront - yBack, 2.8), -0.42, 0.42);
+        s.slopePitch = THREE.MathUtils.lerp(s.slopePitch, targetPitch, 1 - Math.exp(-12 * dt));
+      }
     }
   }
 
@@ -4838,8 +4953,11 @@ export class NapoleonicBattle {
 
       if (s.horseIndex >= 0) {
         const gallop = Math.sin(s.animPhase) * 0.52;
-        const rearPitch = -rearPulse * 0.56;
+        const hSlope = s.slopePitch;
+        const rearPitch = hSlope - rearPulse * 0.56;
         const rearLift = rearPulse * 0.48;
+        const frontSlopeY = -Math.sin(hSlope) * 0.85;
+        const backSlopeY = Math.sin(hSlope) * 0.85;
 
         this.dummy.position.set(s.pos.x, s.pos.y + 1.05 + bob * 1.4 + rearLift, s.pos.z);
         this.dummy.rotation.set(rearPitch, bodyYaw, 0);
@@ -4849,34 +4967,34 @@ export class NapoleonicBattle {
 
         this.dummy.position.set(
           s.pos.x + sinY * (0.95 - rearPulse * 0.2),
-          s.pos.y + 1.56 + bob * 1.4 + rearLift * 1.8,
+          s.pos.y + 1.56 + frontSlopeY + bob * 1.4 + rearLift * 1.8,
           s.pos.z + cosY * (0.95 - rearPulse * 0.2)
         );
-        this.dummy.rotation.set(0.45 + rearPitch * 0.8, bodyYaw, 0);
+        this.dummy.rotation.set(0.45 + rearPitch * 0.85, bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseNeckMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
           s.pos.x + sinY * (1.32 - rearPulse * 0.28),
-          s.pos.y + 1.9 + bob * 1.4 + rearLift * 2.1,
+          s.pos.y + 1.9 + frontSlopeY * 1.2 + bob * 1.4 + rearLift * 2.1,
           s.pos.z + cosY * (1.32 - rearPulse * 0.28)
         );
-        this.dummy.rotation.set(0.28 + rearPitch * 0.6, bodyYaw, 0);
+        this.dummy.rotation.set(0.28 + rearPitch * 0.65, bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseHeadMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
           s.pos.x - sinY * 1.15,
-          s.pos.y + 1.02 + bob - rearLift * 0.5,
+          s.pos.y + 1.02 + backSlopeY + bob - rearLift * 0.5,
           s.pos.z - cosY * 1.15
         );
-        this.dummy.rotation.set(-0.55 + rearPitch * 0.4, bodyYaw, 0);
+        this.dummy.rotation.set(-0.55 + rearPitch * 0.45, bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseTailMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
           s.pos.x + sinY * (0.68 - rearPulse * 0.1),
-          s.pos.y + 0.48 + rearLift * 1.95,
+          s.pos.y + 0.48 + frontSlopeY * 0.8 + rearLift * 1.95,
           s.pos.z + cosY * (0.68 - rearPulse * 0.1)
         );
         this.dummy.rotation.set(
@@ -4889,7 +5007,7 @@ export class NapoleonicBattle {
 
         this.dummy.position.set(
           s.pos.x - sinY * 0.68,
-          s.pos.y + 0.48,
+          s.pos.y + 0.48 + backSlopeY * 0.8,
           s.pos.z - cosY * 0.68
         );
         this.dummy.rotation.set(rearPulse > 0.05 ? 0.25 : -gallop, bodyYaw, 0);
@@ -4898,7 +5016,7 @@ export class NapoleonicBattle {
       }
 
       if (s.cannonIndex >= 0) {
-        // ─── FULL NAPOLEONIC CANNON RECOIL -> SWAB/RELOAD -> ROLL-UP ANIMATION ───
+        // ─── FULL NAPOLEONIC CANNON RECOIL -> SWAB/RELOAD -> ROLL-UP (SLOPE-ALIGNED!) ───
         const cyc = s.cannonCycle;
         let recoilDist = 0;
         let kickPitch = 0;
@@ -4921,15 +5039,16 @@ export class NapoleonicBattle {
         const cx = s.pos.x + sinY * (2.6 - recoilDist);
         const cz = s.pos.z + cosY * (2.6 - recoilDist);
         const cy = this.getWalkableY(cx, cz);
+        const cSlope = s.slopePitch;
 
         this.dummy.position.set(cx, cy + 1.05 + kickHop, cz);
-        this.dummy.rotation.set(-0.08 + kickPitch, s.yaw, 0);
+        this.dummy.rotation.set(-0.08 + cSlope + kickPitch, s.yaw, 0);
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
         this.cannonBarrelMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
 
         this.dummy.position.set(cx - sinY * 0.35, cy + 0.62 + kickHop * 0.6, cz - cosY * 0.35);
-        this.dummy.rotation.set(kickPitch * 0.5, s.yaw, 0);
+        this.dummy.rotation.set(cSlope + kickPitch * 0.5, s.yaw, 0);
         this.dummy.updateMatrix();
         this.cannonCarriageMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
 
