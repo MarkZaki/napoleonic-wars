@@ -204,8 +204,8 @@ export class HUD {
     }
 
     this.musicBtn = document.createElement('button');
-    this.musicBtn.textContent = '🎵';
-    this.musicBtn.title = 'Toggle Fife & Drum March Music';
+    this.musicBtn.textContent = '🥁';
+    this.musicBtn.title = 'Toggle Ambient War Drums & Horns';
     this.musicBtn.style.cssText = `
       cursor: pointer;
       padding: 5px 8px;

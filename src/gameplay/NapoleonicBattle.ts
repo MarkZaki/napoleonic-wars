@@ -1933,7 +1933,7 @@ export class NapoleonicBattle {
     this.battleActive = true;
     this.deployLineMesh.visible = false;
     this.aiDecisionTimer = 0.6;
-    this.sound.playOrderCue(true);
+    this.sound.playBattleStartFanfare();
   }
 
   // ─── PLAYER SELECTION, DRAG FACING, FORMATIONS, SHOT TYPES, RALLY ───
@@ -2111,7 +2111,7 @@ export class NapoleonicBattle {
       });
     }
     if (this.deploymentPhase) this.syncInstancedMeshes();
-    this.sound.playOrderCue(false);
+    this.sound.playFormationDrums(formation === 'square');
   }
 
   /**
@@ -2513,8 +2513,10 @@ export class NapoleonicBattle {
     }
 
     if (enemyTarget) {
+      let hasChargingCav = false;
       for (const r of selected) {
         const tgt = enemyTarget;
+        if (r.type === 'cavalry' || r.type === 'general') hasChargingCav = true;
         this.dispatchOrderWithCourier(r, () => {
           r.order = r.type === 'cavalry' || r.type === 'general' ? 'charge' : 'attack';
           r.targetRegimentId = tgt.id;
@@ -2526,7 +2528,8 @@ export class NapoleonicBattle {
         });
       }
       this.refreshOrderLines();
-      this.sound.playOrderCue(true);
+      if (hasChargingCav) this.sound.playChargeHorn();
+      else this.sound.playOrderCue(true);
       return;
     }
 
@@ -2571,7 +2574,7 @@ export class NapoleonicBattle {
       }
     }
     this.refreshOrderLines();
-    this.sound.playOrderCue(true);
+    this.sound.playChargeHorn();
   }
 
   public issueHoldOrder(): void {
