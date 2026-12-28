@@ -144,10 +144,10 @@ export class Environment {
     // Sample exact dry riverbank elevations at both ends so bridge approaches sit flush with terrain!
     const rawYA = this.terrain.getHeightAt(x - sinA * halfL, z - cosA * halfL);
     const rawYB = this.terrain.getHeightAt(x + sinA * halfL, z + cosA * halfL);
-    const minBankY = this.terrain.waterLevel + 2.2;
-    const bankYA = Math.max(minBankY, rawYA) + 0.15;
-    const bankYB = Math.max(minBankY, rawYB) + 0.15;
-    const archRise = 3.0;
+    const minBankY = this.terrain.waterLevel + 2.0;
+    const bankYA = Math.max(minBankY, rawYA) + 0.08;
+    const bankYB = Math.max(minBankY, rawYB) + 0.08;
+    const archRise = 2.4;
     const deckY = (bankYA + bankYB) * 0.5 + archRise;
 
     const mesh = new THREE.Group();
@@ -267,13 +267,19 @@ export class Environment {
       mesh.add(archVault);
     }
 
-    // Flared stone abutment wing-walls anchoring both bridgeheads solidly into the banks
+    // Flared stone abutment wing-walls + gently sloped cobblestone approach aprons anchoring both bridgeheads into meadows!
     for (const endSign of [-1, 1]) {
       const ze = endSign * halfL;
       const ye = evalY(ze);
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(width - 0.6, 0.85, 11), cobbleMat);
+      apron.position.set(0, ye - 0.65, ze + endSign * 4.8);
+      apron.rotation.x = endSign * 0.1;
+      apron.receiveShadow = true;
+      mesh.add(apron);
+
       for (const side of [-1, 1]) {
-        const wing = new THREE.Mesh(new THREE.BoxGeometry(1.5, 4.5, 10), this.stoneDarkMat);
-        wing.position.set(side * (width * 0.5 + 1.8), ye - 1.2, ze + endSign * 4.2);
+        const wing = new THREE.Mesh(new THREE.BoxGeometry(1.5, 3.8, 10), this.stoneDarkMat);
+        wing.position.set(side * (width * 0.5 + 1.8), ye - 0.9, ze + endSign * 4.2);
         wing.rotation.y = -side * endSign * 0.42;
         wing.castShadow = true;
         mesh.add(wing);
@@ -596,7 +602,7 @@ export class Environment {
       const sinA = Math.sin(b.angle);
       const along = dx * sinA + dz * cosA;
       const across = dx * cosA - dz * sinA;
-      if (Math.abs(along) <= b.length * 0.56 && Math.abs(across) <= b.width * 0.56) {
+      if (Math.abs(along) <= b.length * 0.62 && Math.abs(across) <= b.width * 0.58) {
         return { bridge: b, surfaceY: this.getBridgeSurfaceY(b, along) };
       }
     }
@@ -856,27 +862,61 @@ export class Environment {
     });
     this.addGarrisonRing(cx, cz, radius);
 
-    const moundGeo = new THREE.DodecahedronGeometry(4.5, 1);
-    const stakeGeo = new THREE.ConeGeometry(0.24, 3.8, 5);
-    const segs = 22;
+    // Sculpted continuous polygonal Napoleonic earthen redoubt rampart (no floating pebbles!)
+    const segs = 16;
+    const segArc = ((Math.PI * 2) / segs) * (radius - 3.5);
+    const stakeGeo = new THREE.ConeGeometry(0.2, 3.4, 5);
+    const normal = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const q = new THREE.Quaternion();
+    const qYaw = new THREE.Quaternion();
+
     for (let i = 0; i < segs; i++) {
+      // Leave rear entrance open
       const a = (i / segs) * Math.PI * 2;
-      if (Math.abs(a - Math.PI * 1.5) < 0.45) continue;
-      const wx = cx + Math.cos(a) * (radius - 4);
-      const wz = cz + Math.sin(a) * (radius - 4);
+      if (Math.abs(a - Math.PI * 1.5) < 0.5) continue;
+      const wx = cx + Math.cos(a) * (radius - 3.5);
+      const wz = cz + Math.sin(a) * (radius - 3.5);
       const wy = this.terrain.getHeightAt(wx, wz);
 
-      const m = new THREE.Mesh(moundGeo, earthMat);
-      m.position.set(wx, wy + 0.6, wz);
-      m.scale.set(1.6, 0.75, 1.4);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      this.group.add(m);
+      this.terrain.getNormalAt(wx, wz, normal);
+      q.setFromUnitVectors(up, normal);
+      qYaw.setFromAxisAngle(up, -a);
+      q.multiply(qYaw);
 
-      const stake = new THREE.Mesh(stakeGeo, woodMat);
-      stake.position.set(wx + Math.cos(a) * 3.8, wy + 1.5, wz + Math.sin(a) * 3.8);
-      stake.rotation.set(Math.sin(a) * 0.7, 0, -Math.cos(a) * 0.7);
-      this.group.add(stake);
+      const segNode = new THREE.Group();
+      segNode.position.set(wx, wy, wz);
+      segNode.quaternion.copy(q);
+
+      // Continuous sloped earthen embankment wall hugging the terrain
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(4.4, 2.8, segArc + 2.8),
+        earthMat
+      );
+      wall.position.y = 0.45;
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      segNode.add(wall);
+
+      // Timber parapet firing beam along inner lip
+      const timber = new THREE.Mesh(
+        new THREE.BoxGeometry(0.85, 0.75, segArc + 1.8),
+        woodMat
+      );
+      timber.position.set(-1.3, 1.9, 0);
+      timber.castShadow = true;
+      segNode.add(timber);
+
+      // Angled abatis wooden stakes projecting outward
+      for (const sz of [-segArc * 0.3, 0, segArc * 0.3]) {
+        const stake = new THREE.Mesh(stakeGeo, woodMat);
+        stake.position.set(2.8, 1.15, sz);
+        stake.rotation.z = -0.82;
+        stake.castShadow = true;
+        segNode.add(stake);
+      }
+
+      this.group.add(segNode);
     }
   }
 

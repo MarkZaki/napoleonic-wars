@@ -150,21 +150,38 @@ export class Terrain {
     }
 
     const hills: RandomHill[] = [];
-    const hillCount = 6 + Math.floor(rand() * 4);
-    for (let i = 0; i < hillCount; i++) {
+    const hillCount = 5 + Math.floor(rand() * 3);
+    const distToRivers = (hx: number, hz: number) => {
+      let minD = Infinity;
+      for (const r of rivers) {
+        const c =
+          r.offset +
+          Math.sin((r.axis === 'ns' ? hz : hx) * r.freq1 + r.phase1) * r.amp1 +
+          Math.cos((r.axis === 'ns' ? hz : hx) * r.freq2 + r.phase2) * r.amp2;
+        const d = Math.abs((r.axis === 'ns' ? hx : hz) - c);
+        if (d < minD) minD = d;
+      }
+      return minD;
+    };
+
+    for (let attempt = 0; attempt < 60 && hills.length < hillCount; attempt++) {
+      const hx = (rand() - 0.5) * 1250;
+      const hz = (rand() - 0.5) * 920;
+      // Keep tall hills well back from rivers so we NEVER create sheer canyon cliffs beside bridges!
+      if (distToRivers(hx, hz) < 200) continue;
       hills.push({
-        x: (rand() - 0.5) * 1250,
-        z: (rand() - 0.5) * 900,
-        rx: 120 + rand() * 140,
-        rz: 100 + rand() * 120,
-        height: 24 + rand() * 30,
+        x: hx,
+        z: hz,
+        rx: 145 + rand() * 140,
+        rz: 125 + rand() * 120,
+        height: 16 + rand() * 18,
       });
     }
 
-    const hasLake = rand() < 0.45;
-    const lakeX = (rand() < 0.5 ? -1 : 1) * (360 + rand() * 200);
-    const lakeZ = (rand() - 0.5) * 220;
-    const lakeR = 78 + rand() * 42;
+    const hasLake = rand() < 0.4;
+    const lakeX = (rand() < 0.5 ? -1 : 1) * (410 + rand() * 190);
+    const lakeZ = (rand() - 0.5) * 200;
+    const lakeR = 72 + rand() * 34;
 
     return { seed, title, biome, rivers, hills, hasLake, lakeX, lakeZ, lakeR };
   }
@@ -359,14 +376,16 @@ export class Terrain {
           if (cityDist < 62) tmpCol.lerp(colCobble, (1 - cityDist / 62) * 0.65);
         }
 
-        // Military roads
+        // Soft, painterly military dirt roads (wide smooth fade so no jagged triangle checkerboard on snow!)
         const roadEW = Math.sin(avgX * 0.0055) * 38 - 12;
         const roadNS = Math.sin(avgZ * 0.0048) * 30 + 10;
-        if (Math.abs(avgZ - roadEW) < 10.5) {
-          tmpCol.lerp(colRoad, (1 - Math.abs(avgZ - roadEW) / 10.5) * 0.72);
+        const dEW = Math.abs(avgZ - roadEW);
+        const dNS = Math.abs(avgX - roadNS);
+        if (dEW < 15.0) {
+          tmpCol.lerp(colRoad, (1 - THREE.MathUtils.smoothstep(dEW, 3.0, 15.0)) * 0.36);
         }
-        if (Math.abs(avgX - roadNS) < 9.5) {
-          tmpCol.lerp(colRoad, (1 - Math.abs(avgX - roadNS) / 9.5) * 0.62);
+        if (dNS < 14.0) {
+          tmpCol.lerp(colRoad, (1 - THREE.MathUtils.smoothstep(dNS, 3.0, 14.0)) * 0.32);
         }
 
         tmpCol.offsetHSL(0, 0, (hash2(t * 0.19, avgY * 0.27) - 0.5) * 0.032);
@@ -585,18 +604,22 @@ export class Terrain {
     let h = roll1 + roll2 + detail + 8.5;
 
     if (this.battlefield === 'random' && this.randomConfig) {
-      // Gentle opposing deployment ridges + procedural hills
-      h += Math.exp(-Math.pow((z - 330) / 150, 2)) * 22;
-      h += Math.exp(-Math.pow((z + 330) / 150, 2)) * 22;
+      // Gentle rolling opposing deployment ridges + procedural hills
+      h += Math.exp(-Math.pow((z - 345) / 170, 2)) * 16;
+      h += Math.exp(-Math.pow((z + 345) / 170, 2)) * 16;
       for (const hill of this.randomConfig.hills) {
         const d2 = ((x - hill.x) / hill.rx) ** 2 + ((z - hill.z) / hill.rz) ** 2;
         h += Math.exp(-d2) * hill.height;
       }
       if (this.randomConfig.hasLake) {
         const ld = Math.hypot(x - this.randomConfig.lakeX, z - this.randomConfig.lakeZ);
-        if (ld < this.randomConfig.lakeR * 1.55) {
-          const t = 1 - THREE.MathUtils.smoothstep(ld, this.randomConfig.lakeR * 0.72, this.randomConfig.lakeR * 1.55);
-          h = THREE.MathUtils.lerp(h, this.waterLevel - 8.5, t);
+        if (ld < this.randomConfig.lakeR * 2.4) {
+          const meadowT = 1 - THREE.MathUtils.smoothstep(ld, this.randomConfig.lakeR * 1.15, this.randomConfig.lakeR * 2.4);
+          h = THREE.MathUtils.lerp(h, this.waterLevel + 2.2, meadowT);
+        }
+        if (ld < this.randomConfig.lakeR * 1.15) {
+          const t = 1 - THREE.MathUtils.smoothstep(ld, this.randomConfig.lakeR * 0.65, this.randomConfig.lakeR * 1.15);
+          h = THREE.MathUtils.lerp(h, this.waterLevel - 6.8, t);
         }
       }
     } else if (this.battlefield === 'waterloo') {
@@ -653,26 +676,27 @@ export class Terrain {
       }
     }
 
-    // Carve deep water channels with gentle riverside floodplains so bridges sit flush with both banks!
+    // Carve natural, wide European river valleys with flat grassy/snowy meadows on BOTH banks (ZERO canyon cliffs!)
     for (const r of this.activeRivers) {
       const d =
         r.axis === 'ns'
           ? Math.abs(x - this.evalRiverCenter(r, z))
           : Math.abs(z - this.evalRiverCenter(r, x));
-      const bankHeight = this.waterLevel + 2.6; // Gentle, consistent riverside bank elevation (+1.1m)
-      const valleyOuter = r.halfWidth * 3.1;
-      const bankEdge = r.halfWidth * 1.48;
-      const channelInner = r.halfWidth * 0.72;
+      const bankHeight = this.waterLevel + 2.3; // Smooth riverside meadow (+0.8m)
+      const valleyOuter = r.halfWidth * 6.8; // ~155m wide gradual valley slope into surrounding hills
+      const meadowEdge = r.halfWidth * 2.55; // ~58m flat dry meadow apron on each bank for bridge approaches!
+      const bankEdge = r.halfWidth * 1.42;
+      const channelInner = r.halfWidth * 0.68;
 
       if (d < valleyOuter) {
-        // First ease surrounding hills gently down to riverside bank height
-        const valleyT = 1 - THREE.MathUtils.smoothstep(d, bankEdge, valleyOuter);
+        // Long, graceful valley slope from hills down to the riverside meadow (zero cliffs!)
+        const valleyT = 1 - THREE.MathUtils.smoothstep(d, meadowEdge, valleyOuter);
         h = THREE.MathUtils.lerp(h, bankHeight, valleyT);
       }
       if (d < bankEdge) {
-        // Then carve the submerged riverbed cleanly below waterLevel
+        // Clean submerged riverbed channel below waterLevel
         const carveT = 1 - THREE.MathUtils.smoothstep(d, channelInner, bankEdge);
-        h = THREE.MathUtils.lerp(h, this.waterLevel - 7.4, carveT);
+        h = THREE.MathUtils.lerp(h, this.waterLevel - 6.8, carveT);
       }
     }
 
