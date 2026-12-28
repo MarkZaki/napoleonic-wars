@@ -446,12 +446,45 @@ export class NapoleonicBattle {
     return hit ? Math.max(ty, hit.surfaceY) : ty;
   }
 
-  private getBridgeBankPoint(b: Bridge, sideSign: 1 | -1): { x: number; z: number } {
-    const halfSpan = b.length * 0.56;
+  private getBridgeBankPoint(b: Bridge, sideSign: 1 | -1, factor = 0.58): { x: number; z: number } {
+    const halfSpan = b.length * factor;
     return {
       x: b.x + Math.sin(b.angle) * halfSpan * sideSign,
       z: b.z + Math.cos(b.angle) * halfSpan * sideSign,
     };
+  }
+
+  private segmentHitsWater(x0: number, z0: number, x1: number, z1: number, maxRange = 420): boolean {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 4) return false;
+    const checkDist = Math.min(dist, maxRange);
+    const step = dist > 80 ? 16 : 6;
+    const invD = 1 / dist;
+    for (let p = step; p < checkDist; p += step) {
+      const px = x0 + dx * invD * p;
+      const pz = z0 + dz * invD * p;
+      if (this.terrain.isDeepWater(px, pz) && !this.environment.getBridgeDeckAt(px, pz)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findBestBridgeForPath(x0: number, z0: number, x1: number, z1: number): Bridge | null {
+    let best: Bridge | null = null;
+    let bestCost = Infinity;
+    for (let i = 0; i < this.environment.bridges.length; i++) {
+      const b = this.environment.bridges[i];
+      if (!b.intact || b.buildProgress < 0.95) continue;
+      const cost = Math.hypot(b.x - x0, b.z - z0) * 1.15 + Math.hypot(x1 - b.x, z1 - b.z);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = b;
+      }
+    }
+    return best;
   }
 
   private ensureDrySpawn(x: number, z: number): { x: number; z: number } {
@@ -3237,7 +3270,7 @@ export class NapoleonicBattle {
       const brookSpeedMult = r.inBrook ? 0.6 : 1.0;
 
       if (wantsMove) {
-        // Smart 3-Stage Bridge Crossing: Approach Near Bank -> Cross Straight Over Deck -> Exit Far Bank!
+        // Bulletproof 3-Stage Bridge Crossing: Approach Dry Near-Bank Apron -> Cross Straight Over Deck -> Exit Far Bank!
         let steerX = goalX;
         let steerZ = goalZ;
         const rawDx = goalX - r.center.x;
@@ -3245,62 +3278,36 @@ export class NapoleonicBattle {
         const rawD = Math.hypot(rawDx, rawDz);
 
         const currentBridgeHit = this.environment.getBridgeDeckAt(r.center.x, r.center.z);
-        if (currentBridgeHit && rawD > 14) {
-          // Already on a bridge deck: steer cleanly straight along the deck toward the exit closest to goal!
+        if (currentBridgeHit && rawD > 12) {
+          // Already on a bridge deck: stay locked straight down the bridge centerline until clear of far bank!
           const b = currentBridgeHit.bridge;
-          const exitPlus = this.getBridgeBankPoint(b, 1);
-          const exitMinus = this.getBridgeBankPoint(b, -1);
+          const exitPlus = this.getBridgeBankPoint(b, 1, 0.62);
+          const exitMinus = this.getBridgeBankPoint(b, -1, 0.62);
           const dPlus = Math.hypot(goalX - exitPlus.x, goalZ - exitPlus.z);
           const dMinus = Math.hypot(goalX - exitMinus.x, goalZ - exitMinus.z);
           const chosenExit = dPlus < dMinus ? exitPlus : exitMinus;
           const distToExit = Math.hypot(chosenExit.x - r.center.x, chosenExit.z - r.center.z);
-          if (distToExit > 10) {
+          if (distToExit > 8) {
             steerX = chosenExit.x;
             steerZ = chosenExit.z;
           }
-        } else if (rawD > 10) {
-          const rxDir = rawDx / rawD;
-          const rzDir = rawDz / rawD;
-          let hitsWaterAhead = false;
-          const checkMax = Math.min(rawD, 115);
-          for (let probe = 12; probe <= checkMax; probe += 14) {
-            const px = r.center.x + rxDir * probe;
-            const pz = r.center.z + rzDir * probe;
-            if (this.terrain.isDeepWater(px, pz) && !this.environment.getBridgeDeckAt(px, pz)) {
-              hitsWaterAhead = true;
-              break;
-            }
-          }
-
-          if (hitsWaterAhead) {
-            let bestBridge: Bridge | null = null;
-            let bestCost = Infinity;
-            for (const b of this.environment.bridges) {
-              if (!b.intact || b.buildProgress < 0.95) continue;
-              const dToB = Math.hypot(b.x - r.center.x, b.z - r.center.z);
-              const dFromB = Math.hypot(goalX - b.x, goalZ - b.z);
-              const cost = dToB * 1.15 + dFromB;
-              if (cost < bestCost) {
-                bestCost = cost;
-                bestBridge = b;
-              }
-            }
-            if (bestBridge) {
-              const bankPlus = this.getBridgeBankPoint(bestBridge, 1);
-              const bankMinus = this.getBridgeBankPoint(bestBridge, -1);
-              const dToPlus = Math.hypot(r.center.x - bankPlus.x, r.center.z - bankPlus.z);
-              const dToMinus = Math.hypot(r.center.x - bankMinus.x, r.center.z - bankMinus.z);
-              const nearBank = dToPlus < dToMinus ? bankPlus : bankMinus;
-              const farBank = dToPlus < dToMinus ? bankMinus : bankPlus;
-              const nearDist = Math.min(dToPlus, dToMinus);
-              if (nearDist > 16) {
-                steerX = nearBank.x;
-                steerZ = nearBank.z;
-              } else {
-                // Lined up at bridge approach -> march straight across to far bank!
-                steerX = farBank.x;
-                steerZ = farBank.z;
-              }
+        } else if (rawD > 10 && this.segmentHitsWater(r.center.x, r.center.z, goalX, goalZ, 440)) {
+          const bestBridge = this.findBestBridgeForPath(r.center.x, r.center.z, goalX, goalZ);
+          if (bestBridge) {
+            const bankPlus = this.getBridgeBankPoint(bestBridge, 1, 0.58);
+            const bankMinus = this.getBridgeBankPoint(bestBridge, -1, 0.58);
+            const dToPlus = Math.hypot(r.center.x - bankPlus.x, r.center.z - bankPlus.z);
+            const dToMinus = Math.hypot(r.center.x - bankMinus.x, r.center.z - bankMinus.z);
+            const nearBank = dToPlus < dToMinus ? bankPlus : bankMinus;
+            const farBank = dToPlus < dToMinus ? bankMinus : bankPlus;
+            const nearDist = Math.min(dToPlus, dToMinus);
+            if (nearDist > 14) {
+              steerX = nearBank.x;
+              steerZ = nearBank.z;
+            } else {
+              // Squarely at bridge approach apron -> cross straight over bridge deck to far bank!
+              steerX = farBank.x;
+              steerZ = farBank.z;
             }
           }
         }
@@ -3529,10 +3536,10 @@ export class NapoleonicBattle {
       if (odx * odx + odz * odz < 110 * 110) nearObs.push(ob);
     }
 
-    // Find any intact bridge this regiment is currently crossing OR approaching (within 68m) for clean funneling!
+    // Find any intact bridge this regiment is currently crossing OR approaching (within 82m) for early funneling!
     let nearBridge: Bridge | null = this.environment.getBridgeDeckAt(r.center.x, r.center.z)?.bridge ?? null;
     if (!nearBridge) {
-      let bestBD = 68;
+      let bestBD = 82;
       for (const b of this.environment.bridges) {
         if (!b.intact || b.buildProgress < 0.95) continue;
         const d = Math.hypot(b.x - r.center.x, b.z - r.center.z);
@@ -3542,7 +3549,10 @@ export class NapoleonicBattle {
         }
       }
     }
-    const centerOnBridge = !!this.environment.getBridgeDeckAt(r.center.x, r.center.z);
+    const funnelForBridge =
+      !!nearBridge &&
+      (!!this.environment.getBridgeDeckAt(r.center.x, r.center.z) ||
+        Math.hypot(nearBridge.x - r.center.x, nearBridge.z - r.center.z) < 58);
 
     let duelSoundPlayed = false;
 
@@ -3687,15 +3697,15 @@ export class NapoleonicBattle {
         continue;
       }
 
-      // When crossing a bridge, smoothly funnel wide battalion lines into a tight column right down the bridge deck!
+      // Smoothly funnel wide battalion lines into a tight column BEFORE & DURING bridge crossing!
       let effSlotX = s.slotX;
       let effSlotZ = s.slotZ;
-      if (centerOnBridge && nearBridge) {
+      if (funnelForBridge && nearBridge) {
         const maxHalfW = nearBridge.width * 0.34;
         if (Math.abs(effSlotX) > maxHalfW) {
           const overflow = Math.abs(effSlotX) - maxHalfW;
-          effSlotX = Math.sign(effSlotX) * (maxHalfW * 0.65 + (s.slotIndex % 7 - 3) * 0.6);
-          effSlotZ -= overflow * 0.85;
+          effSlotX = Math.sign(effSlotX) * (maxHalfW * 0.62 + ((s.slotIndex % 7) - 3) * 0.55);
+          effSlotZ -= overflow * 0.72;
         }
       }
 
@@ -3712,13 +3722,13 @@ export class NapoleonicBattle {
           const relZ = tz - nearBridge.z;
           const along = THREE.MathUtils.clamp(
             relX * bSin + relZ * bCos,
-            -nearBridge.length * 0.52,
-            nearBridge.length * 0.52
+            -nearBridge.length * 0.54,
+            nearBridge.length * 0.54
           );
           const across = THREE.MathUtils.clamp(
             relX * bCos - relZ * bSin,
-            -nearBridge.width * 0.38,
-            nearBridge.width * 0.38
+            -nearBridge.width * 0.36,
+            nearBridge.width * 0.36
           );
           goalSX = nearBridge.x + bSin * along + bCos * across;
           goalSZ = nearBridge.z + bCos * along - bSin * across;
@@ -3731,40 +3741,92 @@ export class NapoleonicBattle {
       }
 
       // Emergency dry-shore escape: if a soldier somehow ended up in water, step straight uphill onto dry land!
-      const currentlyWet =
-        this.terrain.isDeepWater(s.pos.x, s.pos.z) && !this.environment.getBridgeDeckAt(s.pos.x, s.pos.z);
-
-      let dx = goalSX - s.pos.x;
-      let dz = goalSZ - s.pos.z;
-      let d = Math.hypot(dx, dz);
+      const sBridgeHit = this.environment.getBridgeDeckAt(s.pos.x, s.pos.z);
+      const currentlyWet = this.terrain.isDeepWater(s.pos.x, s.pos.z) && !sBridgeHit;
 
       if (currentlyWet) {
         const up = this.terrain.getUphillDir(s.pos.x, s.pos.z);
-        const step = maxSpd * 1.35 * dt;
+        const step = maxSpd * 1.45 * dt;
         s.pos.x = THREE.MathUtils.clamp(s.pos.x + up.x * step, -885, 885);
         s.pos.z = THREE.MathUtils.clamp(s.pos.z + up.z * step, -885, 885);
         s.animPhase += dt * (isMounted ? 14 : 9.5);
       } else {
-        // If straight path for a straggler soldier hits water, route them through nearBridge center!
-        if (d > 2.5 && nearBridge) {
-          const probeX = s.pos.x + (dx / d) * Math.min(d, 5.0);
-          const probeZ = s.pos.z + (dz / d) * Math.min(d, 5.0);
-          if (this.terrain.isDeepWater(probeX, probeZ) && !this.environment.getBridgeDeckAt(probeX, probeZ)) {
-            dx = nearBridge.x - s.pos.x;
-            dz = nearBridge.z - s.pos.z;
-            d = Math.hypot(dx, dz);
+        // ─── BULLETPROOF 3-STAGE INDIVIDUAL SOLDIER BRIDGE ROUTING (ZERO STRANDED STRAGGLERS!) ───
+        let moveGoalX = goalSX;
+        let moveGoalZ = goalSZ;
+        const rawDist = Math.hypot(goalSX - s.pos.x, goalSZ - s.pos.z);
+
+        if (sBridgeHit && rawDist > 2.0) {
+          // Soldier is ALREADY on a bridge deck: if direct step leaves the deck into water, guide straight to far exit!
+          const nxTest = s.pos.x + ((goalSX - s.pos.x) / rawDist) * Math.min(rawDist, 4.0);
+          const nzTest = s.pos.z + ((goalSZ - s.pos.z) / rawDist) * Math.min(rawDist, 4.0);
+          if (this.terrain.isDeepWater(nxTest, nzTest) && !this.environment.getBridgeDeckAt(nxTest, nzTest)) {
+            const b = sBridgeHit.bridge;
+            const exitP = this.getBridgeBankPoint(b, 1, 0.62);
+            const exitM = this.getBridgeBankPoint(b, -1, 0.62);
+            const useP =
+              Math.hypot(goalSX - exitP.x, goalSZ - exitP.z) <
+              Math.hypot(goalSX - exitM.x, goalSZ - exitM.z);
+            moveGoalX = useP ? exitP.x : exitM.x;
+            moveGoalZ = useP ? exitP.z : exitM.z;
+          }
+        } else if (
+          rawDist > 4.0 &&
+          this.segmentHitsWater(s.pos.x, s.pos.z, goalSX, goalSZ, Math.min(rawDist, 260))
+        ) {
+          // Soldier's direct path to their formation slot crosses water!
+          // Route via NEAR DRY BANK ENTRANCE first (never diagonally into river center!), then straight across deck!
+          const b = this.findBestBridgeForPath(s.pos.x, s.pos.z, goalSX, goalSZ);
+          if (b) {
+            const bankP = this.getBridgeBankPoint(b, 1, 0.56);
+            const bankM = this.getBridgeBankPoint(b, -1, 0.56);
+            const dToP = Math.hypot(s.pos.x - bankP.x, s.pos.z - bankP.z);
+            const dToM = Math.hypot(s.pos.x - bankM.x, s.pos.z - bankM.z);
+            const nearBank = dToP < dToM ? bankP : bankM;
+            const farBank = dToP < dToM ? bankM : bankP;
+            const nearDist = Math.min(dToP, dToM);
+            if (nearDist > 7.5) {
+              // Head cleanly along dry meadow right into the bridge mouth!
+              moveGoalX = nearBank.x;
+              moveGoalZ = nearBank.z;
+            } else {
+              // Squarely inside bridge mouth -> march straight down bridge centerline to far bank!
+              moveGoalX = farBank.x;
+              moveGoalZ = farBank.z;
+            }
           }
         }
 
+        const dx = moveGoalX - s.pos.x;
+        const dz = moveGoalZ - s.pos.z;
+        const d = Math.hypot(dx, dz);
+
         if (d > 0.15) {
-          // Outer-wing wheeling boost so wide lines wheel smoothly over hills without lagging behind!
-          const wheelBoost = d > 10 ? 1.32 : 1.0;
-          const step = Math.min(d, maxSpd * wheelBoost * dt);
-          const nx = s.pos.x + (dx / d) * step;
-          const nz = s.pos.z + (dz / d) * step;
+          // Strong double-time catch-up for bridge stragglers & wheeling outer flanks!
+          const catchupBoost = rawDist > 24 ? 1.85 : rawDist > 10 ? 1.38 : 1.0;
+          const step = Math.min(d, maxSpd * catchupBoost * dt);
+          const dirX = dx / d;
+          const dirZ = dz / d;
+          const nx = s.pos.x + dirX * step;
+          const nz = s.pos.z + dirZ * step;
           if (!this.terrain.isDeepWater(nx, nz) || this.environment.getBridgeDeckAt(nx, nz)) {
             s.pos.x = nx;
             s.pos.z = nz;
+          } else {
+            // Slide smoothly along the dry shoreline tangent instead of freezing!
+            const up = this.terrain.getUphillDir(nx, nz);
+            const dot = dirX * up.x + dirZ * up.z;
+            const tanX = dirX - up.x * dot;
+            const tanZ = dirZ - up.z * dot;
+            const tanLen = Math.hypot(tanX, tanZ);
+            if (tanLen > 0.1) {
+              const sx = s.pos.x + (tanX / tanLen) * step * 0.9;
+              const sz = s.pos.z + (tanZ / tanLen) * step * 0.9;
+              if (!this.terrain.isDeepWater(sx, sz) || this.environment.getBridgeDeckAt(sx, sz)) {
+                s.pos.x = sx;
+                s.pos.z = sz;
+              }
+            }
           }
           s.animPhase += dt * (isMounted ? 14 : 9.5);
         }
