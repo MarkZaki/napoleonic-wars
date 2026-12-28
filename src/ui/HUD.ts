@@ -642,8 +642,8 @@ export class HUD {
           ? ' 💀'
           : r.routing
             ? ' 🏳'
-            : r.ammo === 0 && (r.type === 'infantry' || r.type === 'artillery')
-              ? ' ∅'
+            : r.formingSquare
+              ? ' ⏳'
               : r.inCity
                 ? ' 🏰'
                 : r.entrenched
@@ -743,15 +743,6 @@ export class HUD {
       y: (wz / this.terrainSize + 0.5) * h,
     });
 
-    // Draw Supply Caissons on minimap
-    for (const c of overview.caissons) {
-      if (!c.intact) continue;
-      if (overview.fogOfWar && c.faction !== overview.playerFaction) continue;
-      const p = toPx(c.x, c.z);
-      ctx.fillStyle = '#fff0b8';
-      ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
-    }
-
     // Draw spotted regiments on minimap (Fog of War respected!)
     for (const r of overview.regiments) {
       if (r.aliveCount === 0 || r.inReserve || !r.spotted) continue;
@@ -823,8 +814,8 @@ export class HUD {
       ? '💀'
       : r.routing
         ? '🏳'
-        : r.ammo === 0 && (r.type === 'infantry' || r.type === 'artillery')
-          ? '∅AMO'
+        : r.formingSquare
+          ? 'FORMING'
           : r.inCity
             ? 'CITY'
             : r.entrenched
@@ -847,13 +838,15 @@ export class HUD {
 
     const badgeCol = r.routing
       ? '#ff5b52'
-      : r.type === 'artillery' && r.shotType === 'canister'
-        ? '#ff844b'
-        : r.inCity || r.inForest
-          ? '#7ef5e8'
-          : r.entrenched
-            ? '#f3d27d'
-            : '#b8c8dc';
+      : r.formingSquare
+        ? '#ffbe4d'
+        : r.type === 'artillery' && r.shotType === 'canister'
+          ? '#ff844b'
+          : r.inCity || r.inForest
+            ? '#7ef5e8'
+            : r.entrenched
+              ? '#f3d27d'
+              : '#b8c8dc';
 
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;font-size:9px;color:#f3d27d;font-weight:700;">

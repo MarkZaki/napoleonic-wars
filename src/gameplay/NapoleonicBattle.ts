@@ -43,7 +43,7 @@ export interface SoldierData {
   faction: Faction;
   type: UnitType;
   slotIndex: number;
-  slotRank: number; // 0 = front kneeling firing rank in 3-rank Line
+  slotRank: number; // 0 = front kneeling firing rank in Line
   slotX: number;
   slotZ: number;
   slotYawOffset: number;
@@ -53,8 +53,18 @@ export interface SoldierData {
   maxHp: number;
   alive: boolean;
   fallProgress: number;
+  fallDir: number;
+  knockVel: THREE.Vector3;
+  knockSpin: number;
   animPhase: number;
   muzzleFlashTimer: number;
+  attackAnimTimer: number;
+  hitRecoilTimer: number;
+  horseRearTimer: number;
+  duelTarget: SoldierData | null;
+  duelCooldown: number;
+  cannonCycle: number;
+  cannonFlashTimer: number;
   horseIndex: number;
   cannonIndex: number;
 }
@@ -65,6 +75,7 @@ export interface Regiment {
   faction: Faction;
   type: UnitType;
   formation: FormationType;
+  squareReadiness: number; // 0 -> 1; must reach >= 0.85 to repulse cavalry!
   shotType: ShotType;
   entrenched: boolean;
   barrierGroup: THREE.Group | null;
@@ -83,8 +94,6 @@ export interface Regiment {
   aliveCount: number;
   maxCount: number;
   killsInflicted: number;
-  ammo: number;
-  maxAmmo: number;
   morale: number;
   stamina: number;
   routing: boolean;
@@ -112,6 +121,7 @@ export interface RegimentSummary {
   faction: Faction;
   type: UnitType;
   formation: FormationType;
+  formingSquare: boolean;
   shotType: ShotType;
   entrenched: boolean;
   inCity: boolean;
@@ -124,8 +134,6 @@ export interface RegimentSummary {
   inCombat: boolean;
   morale: number;
   stamina: number;
-  ammo: number;
-  maxAmmo: number;
   aliveCount: number;
   maxCount: number;
   selected: boolean;
@@ -151,16 +159,8 @@ export interface BattleOverview {
   courierRealism: boolean;
   reinforcementsArrived: boolean;
   battleElapsed: number;
-  caissons: { faction: Faction; x: number; z: number; intact: boolean }[];
   afterAction?: AfterActionReport;
   regiments: RegimentSummary[];
-}
-
-interface SupplyCaisson {
-  faction: Faction;
-  pos: THREE.Vector3;
-  intact: boolean;
-  mesh: THREE.Group;
 }
 
 interface CourierDispatch {
@@ -216,7 +216,6 @@ export class NapoleonicBattle {
   private cannonballs: Cannonball[] = [];
   private streaks: MusketStreak[] = [];
   private smokes: SmokePuff[] = [];
-  private caissons: SupplyCaisson[] = [];
   private couriers: CourierDispatch[] = [];
 
   // Telemetry for After-Action Battle Report
@@ -253,6 +252,7 @@ export class NapoleonicBattle {
   private cannonBarrelMesh!: THREE.InstancedMesh;
   private cannonCarriageMesh!: THREE.InstancedMesh;
   private cannonWheelMesh!: THREE.InstancedMesh;
+  private cannonFlashMesh!: THREE.InstancedMesh;
 
   private smokeMesh!: THREE.InstancedMesh;
   private craterMesh!: THREE.InstancedMesh;
@@ -299,6 +299,7 @@ export class NapoleonicBattle {
     private sound: SoundEngine
   ) {
     scene.add(this.group);
+    this.dummy.rotation.order = 'YXZ';
 
     this.barrierEarthMat = new THREE.MeshStandardMaterial({
       color: '#6e5a44',
@@ -443,7 +444,6 @@ export class NapoleonicBattle {
     }
     for (const cb of this.cannonballs) this.group.remove(cb.mesh);
     for (const st of this.streaks) this.group.remove(st.mesh);
-    for (const c of this.caissons) this.group.remove(c.mesh);
     for (const co of this.couriers) this.group.remove(co.mesh, co.line);
     if (this.coatMesh) {
       this.group.remove(
@@ -468,7 +468,8 @@ export class NapoleonicBattle {
         this.horseLegBackMesh,
         this.cannonBarrelMesh,
         this.cannonCarriageMesh,
-        this.cannonWheelMesh
+        this.cannonWheelMesh,
+        this.cannonFlashMesh
       );
     }
 
@@ -477,7 +478,6 @@ export class NapoleonicBattle {
     this.cannonballs = [];
     this.streaks = [];
     this.smokes = [];
-    this.caissons = [];
     this.couriers = [];
     this.winner = null;
     this.battleElapsed = 0;
@@ -597,9 +597,6 @@ export class NapoleonicBattle {
       r.flagGroup.visible = false;
     }
 
-    // Spawn 2 Horse-Drawn Ammunition Supply Caissons behind each army
-    this.spawnSupplyCaissons();
-
     this.frenchTotal = this.allSoldiers.filter((s) => s.faction === 'french').length;
     this.coalitionTotal = this.allSoldiers.filter((s) => s.faction === 'coalition').length;
 
@@ -607,72 +604,17 @@ export class NapoleonicBattle {
     this.syncInstancedMeshes();
   }
 
-  private spawnSupplyCaissons(): void {
-    const spots: { faction: Faction; x: number; z: number }[] = [
-      { faction: 'french', x: -165, z: 425 },
-      { faction: 'french', x: 185, z: 425 },
-      { faction: 'coalition', x: -165, z: -430 },
-      { faction: 'coalition', x: 185, z: -430 },
-    ];
-
-    const woodMat = new THREE.MeshStandardMaterial({ color: '#6b4e31', roughness: 0.9, flatShading: true });
-    const canvasMat = new THREE.MeshStandardMaterial({ color: '#ded8c8', roughness: 0.92, flatShading: true });
-    const wheelMat = new THREE.MeshStandardMaterial({ color: '#423020', roughness: 0.92, flatShading: true });
-    this.sky.applyHeightFog(woodMat);
-    this.sky.applyHeightFog(canvasMat);
-
-    for (const sp of spots) {
-      const y = this.terrain.getHeightAt(sp.x, sp.z);
-      const grp = new THREE.Group();
-      grp.position.set(sp.x, y, sp.z);
-
-      const bed = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.2, 5.4), woodMat);
-      bed.position.y = 1.4;
-      bed.castShadow = true;
-      const canopy = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.65, 5.2, 7, 1, false, 0, Math.PI), canvasMat);
-      canopy.rotation.z = Math.PI * 0.5;
-      canopy.rotation.y = Math.PI * 0.5;
-      canopy.position.y = 2.0;
-      canopy.castShadow = true;
-
-      for (const wx of [-1.7, 1.7]) {
-        for (const wz of [-1.6, 1.6]) {
-          const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 0.25, 8), wheelMat);
-          wh.rotation.z = Math.PI * 0.5;
-          wh.position.set(wx, 0.85, wz);
-          grp.add(wh);
-        }
-      }
-
-      // Faction supply pennant
-      const flag = new THREE.Mesh(
-        new THREE.BoxGeometry(0.12, 1.4, 2.0),
-        new THREE.MeshBasicMaterial({ color: sp.faction === 'french' ? '#4a8cff' : '#56c268' })
-      );
-      flag.position.set(0, 4.4, 0);
-      grp.add(bed, canopy, flag);
-
-      this.group.add(grp);
-      this.caissons.push({
-        faction: sp.faction,
-        pos: new THREE.Vector3(sp.x, y, sp.z),
-        intact: true,
-        mesh: grp,
-      });
-    }
-  }
-
   private getUnitCountForScale(type: UnitType): number {
     if (this.armyScale === 'standard') {
-      // ~1,600 soldiers total
-      return type === 'infantry' ? 54 : type === 'cavalry' ? 28 : type === 'general' ? 20 : 24;
+      // ~2,800 soldiers total
+      return type === 'infantry' ? 100 : type === 'cavalry' ? 50 : type === 'general' ? 32 : 24;
     }
     if (this.armyScale === 'epic') {
-      // ~3,740 soldiers total (massive 1:1 Napoleonic corps battle!)
-      return type === 'infantry' ? 135 : type === 'cavalry' ? 66 : type === 'general' ? 36 : 24;
+      // ~6,450 soldiers total (massive grand Napoleonic battle!)
+      return type === 'infantry' ? 240 : type === 'cavalry' ? 114 : type === 'general' ? 56 : 24;
     }
-    // Grand 1:1 default: ~2,530 soldiers total!
-    return type === 'infantry' ? 90 : type === 'cavalry' ? 44 : type === 'general' ? 28 : 24;
+    // Grand 1:1 default: ~4,520 soldiers total!
+    return type === 'infantry' ? 165 : type === 'cavalry' ? 82 : type === 'general' ? 44 : 24;
   }
 
   private createRegiment(
@@ -714,8 +656,18 @@ export class NapoleonicBattle {
         maxHp: hpPerMan,
         alive: true,
         fallProgress: 0,
+        fallDir: yaw,
+        knockVel: new THREE.Vector3(),
+        knockSpin: 0,
         animPhase: Math.random() * Math.PI * 2,
         muzzleFlashTimer: 0,
+        attackAnimTimer: 0,
+        hitRecoilTimer: 0,
+        horseRearTimer: 0,
+        duelTarget: null,
+        duelCooldown: Math.random() * 0.6,
+        cannonCycle: 1,
+        cannonFlashTimer: 0,
         horseIndex: isMounted ? allocHorse() : -1,
         cannonIndex: type === 'artillery' && i < 6 ? allocCannon() : -1,
       };
@@ -846,6 +798,7 @@ export class NapoleonicBattle {
       faction,
       type,
       formation: 'line',
+      squareReadiness: 0,
       shotType: 'round',
       entrenched: false,
       barrierGroup: null,
@@ -864,8 +817,6 @@ export class NapoleonicBattle {
       aliveCount: soldiers.length,
       maxCount: soldiers.length,
       killsInflicted: 0,
-      ammo: type === 'infantry' ? 16 : type === 'artillery' ? 14 : 99,
-      maxAmmo: type === 'infantry' ? 16 : type === 'artillery' ? 14 : 99,
       morale: type === 'general' ? 130 : 100,
       stamina: 100,
       routing: false,
@@ -949,13 +900,13 @@ export class NapoleonicBattle {
     }
 
     if (reg.type === 'cavalry' || reg.type === 'general') {
-      const cols = reg.formation === 'column' ? 4 : Math.min(12, Math.ceil(n / 2));
+      const cols = reg.formation === 'column' ? 5 : Math.min(18, Math.ceil(n / 3));
       const rows = Math.ceil(n / cols);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
-        s.slotX = (c - (cols - 1) * 0.5) * 3.8;
-        s.slotZ = (r - (rows - 1) * 0.5) * 4.5;
+        s.slotX = (c - (cols - 1) * 0.5) * 3.35;
+        s.slotZ = (r - (rows - 1) * 0.5) * 4.25;
         s.slotYawOffset = 0;
       });
       return;
@@ -963,15 +914,17 @@ export class NapoleonicBattle {
 
     if (reg.formation === 'square') {
       const perSide = Math.ceil(n / 4);
-      const halfSpan = (perSide - 1) * 0.72;
+      const ranks = n > 140 ? 3 : 2;
+      const alongCount = Math.max(2, Math.ceil(perSide / ranks));
+      const halfSpan = Math.max(8, alongCount * 0.92);
       reg.soldiers.forEach((s, idx) => {
         const side = Math.floor(idx / perSide);
         const posInSide = idx % perSide;
-        const rank = posInSide % 2; // Double-rank hollow square wall!
-        const along = Math.floor(posInSide / 2);
-        const sideLen = Math.max(1, Math.ceil(perSide / 2) - 1);
+        const rank = posInSide % ranks; // Multi-rank hollow square wall!
+        const along = Math.floor(posInSide / ranks);
+        const sideLen = Math.max(1, alongCount - 1);
         const t = (along / sideLen - 0.5) * 2 * halfSpan;
-        const inset = rank * 1.65;
+        const inset = rank * 1.55;
         s.slotRank = rank;
         if (side === 0) {
           s.slotX = t;
@@ -992,40 +945,40 @@ export class NapoleonicBattle {
         }
       });
     } else if (reg.formation === 'skirmish') {
-      // Loose Light Infantry Skirmish Cloud (irregular scattered spacing, -50% ranged hits, +28% range!)
-      const cols = Math.ceil(n / 2);
+      // Loose Light Infantry Skirmish Cloud
+      const cols = Math.ceil(n / 3);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         const jitterX = Math.sin(idx * 12.7) * 1.4;
-        const jitterZ = Math.cos(idx * 9.3) * 2.2;
+        const jitterZ = Math.cos(idx * 9.3) * 2.1;
         s.slotRank = r;
-        s.slotX = (c - (cols - 1) * 0.5) * 3.8 + jitterX;
-        s.slotZ = (0.5 - r) * 5.2 + jitterZ;
+        s.slotX = (c - (cols - 1) * 0.5) * 3.1 + jitterX;
+        s.slotZ = (1 - r) * 4.4 + jitterZ;
         s.slotYawOffset = 0;
       });
     } else if (reg.formation === 'column') {
-      const cols = 8;
+      const cols = n > 140 ? 12 : 9;
       const rows = Math.ceil(n / cols);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         s.slotRank = r;
-        s.slotX = (c - (cols - 1) * 0.5) * 2.15;
-        s.slotZ = (r - (rows - 1) * 0.5) * 2.1;
+        s.slotX = (c - (cols - 1) * 0.5) * 1.95;
+        s.slotZ = (r - (rows - 1) * 0.5) * 1.95;
         s.slotYawOffset = 0;
       });
     } else {
-      // Authentic 3-Rank Napoleonic Battalion Firing Line (front rank kneels when firing!)
-      const rows = 3;
+      // Authentic Napoleonic Battalion Firing Line (front rank kneels when firing!)
+      const rows = n > 140 ? 4 : 3;
+      const spacingX = n > 200 ? 1.62 : n > 140 ? 1.72 : 1.85;
       const cols = Math.ceil(n / rows);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         s.slotRank = r;
-        s.slotX = (c - (cols - 1) * 0.5) * 1.95;
-        // Rank 0 is at the front (+Z), ranks 1 and 2 behind
-        s.slotZ = (1 - r) * 2.05;
+        s.slotX = (c - (cols - 1) * 0.5) * spacingX;
+        s.slotZ = ((rows - 1) * 0.5 - r) * 1.95;
         s.slotYawOffset = 0;
       });
     }
@@ -1186,7 +1139,7 @@ export class NapoleonicBattle {
     this.cannonCarriageMesh.castShadow = true;
     this.cannonCarriageMesh.frustumCulled = false;
 
-    const wheelGeo = new THREE.CylinderGeometry(0.75, 0.75, 0.24, 10);
+    const wheelGeo = new THREE.CylinderGeometry(0.75, 0.75, 0.24, 8);
     wheelGeo.rotateZ(Math.PI * 0.5);
     this.cannonWheelMesh = new THREE.InstancedMesh(
       wheelGeo,
@@ -1195,6 +1148,19 @@ export class NapoleonicBattle {
     );
     this.cannonWheelMesh.castShadow = true;
     this.cannonWheelMesh.frustumCulled = false;
+
+    this.cannonFlashMesh = new THREE.InstancedMesh(
+      new THREE.OctahedronGeometry(1.15, 0),
+      new THREE.MeshBasicMaterial({
+        color: '#ffaa38',
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      cCount
+    );
+    this.cannonFlashMesh.frustumCulled = false;
 
     for (let i = 0; i < count; i++) {
       const s = this.allSoldiers[i];
@@ -1282,7 +1248,8 @@ export class NapoleonicBattle {
       this.horseLegBackMesh,
       this.cannonBarrelMesh,
       this.cannonCarriageMesh,
-      this.cannonWheelMesh
+      this.cannonWheelMesh,
+      this.cannonFlashMesh
     );
   }
 
@@ -1442,7 +1409,18 @@ export class NapoleonicBattle {
     for (const r of selected) {
       if ((r.type === 'cavalry' || r.type === 'general') && (formation === 'square' || formation === 'skirmish')) continue;
       this.dispatchOrderWithCourier(r, () => {
+        const wasSquare = r.formation === 'square';
         r.formation = formation;
+        if (formation === 'square') {
+          if (!wasSquare) {
+            r.squareReadiness = this.deploymentPhase ? 1 : 0;
+            if (!this.deploymentPhase) {
+              this.onCallout?.('FORMING SQUARE...', r.center, '#f3d27d');
+            }
+          }
+        } else {
+          r.squareReadiness = 0;
+        }
         this.applyFormationSlots(r);
         if (this.deploymentPhase) this.snapSoldiersToFormation(r);
       });
@@ -1920,7 +1898,6 @@ export class NapoleonicBattle {
       }
 
       this.updateCouriers(simDt);
-      this.updateCaissons(simDt);
 
       this.aiDecisionTimer -= simDt;
       if (this.aiDecisionTimer <= 0) {
@@ -2009,34 +1986,6 @@ export class NapoleonicBattle {
         posAttr.setXYZ(0, c.pos.x, c.pos.y, c.pos.z);
         posAttr.setXYZ(1, reg.center.x, reg.center.y + 3.2, reg.center.z);
         posAttr.needsUpdate = true;
-      }
-    }
-  }
-
-  private updateCaissons(_dt: number): void {
-    for (const c of this.caissons) {
-      if (!c.intact) continue;
-
-      for (const r of this.regiments) {
-        if (r.aliveCount === 0 || r.inReserve) continue;
-        const d = r.center.distanceTo(c.pos);
-
-        // Enemy cavalry captures / destroys supply caisson!
-        if (r.faction !== c.faction && (r.type === 'cavalry' || r.type === 'general') && d < 26) {
-          c.intact = false;
-          c.mesh.visible = false;
-          this.spawnSmoke(c.pos.clone().add(new THREE.Vector3(0, 2, 0)), 6.5, 4.0, '#3a342e');
-          this.onCallout?.('CAISSON CAPTURED!', c.pos, '#f5d47a');
-          this.sound.playExplosion(120);
-          r.morale = Math.min(115, r.morale + 18);
-          break;
-        }
-
-        // Friendly Infantry or Artillery within 88m resupplies ammo!
-        if (r.faction === c.faction && d < 88 && r.ammo < r.maxAmmo) {
-          r.ammo = r.maxAmmo;
-          this.onCallout?.('RESUPPLIED!', r.center, '#7ef5e8');
-        }
       }
     }
   }
@@ -2172,15 +2121,17 @@ export class NapoleonicBattle {
           continue;
         }
 
-        // Form Square when cavalry charges within 58m!
+        // Form Square when cavalry approaches within 64m (takes time to close — fast flank charges catch them!)
         const nearestCav = this.findNearestEnemyRegiment(r, 'cavalry');
-        if (nearestCav && r.center.distanceTo(nearestCav.center) < 58 && !r.inCity) {
+        if (nearestCav && r.center.distanceTo(nearestCav.center) < 64 && !r.inCity) {
           if (r.formation !== 'square') {
             r.formation = 'square';
+            r.squareReadiness = 0;
             this.applyFormationSlots(r);
           }
         } else if (r.formation === 'square') {
           r.formation = 'line';
+          r.squareReadiness = 0;
           this.applyFormationSlots(r);
         }
 
@@ -2324,8 +2275,21 @@ export class NapoleonicBattle {
           continue;
         }
 
-        this.stepSoldiersToSlots(r, fleeSpd * 1.4, dt);
+        this.stepSoldiersToSlots(r, fleeSpd * 1.4, dt, null, cameraPos);
         continue;
+      }
+
+      // Advance Square formation readiness (~4.75 real seconds at 1x to close solidly!)
+      if (r.formation === 'square') {
+        if (r.squareReadiness < 1) {
+          const prev = r.squareReadiness;
+          r.squareReadiness = Math.min(1, r.squareReadiness + dt / 2.8);
+          if (prev < 0.85 && r.squareReadiness >= 0.85 && r.faction === this.playerFaction) {
+            this.onCallout?.('SQUARE FORMED!', r.center, '#7ef5e8');
+          }
+        }
+      } else {
+        r.squareReadiness = 0;
       }
 
       // Passive morale recovery (boosted inside General's 130m Command Aura!)
@@ -2484,10 +2448,25 @@ export class NapoleonicBattle {
 
       for (const s of r.soldiers) {
         if (s.muzzleFlashTimer > 0) s.muzzleFlashTimer = Math.max(0, s.muzzleFlashTimer - dt);
+        if (s.cannonFlashTimer > 0) s.cannonFlashTimer = Math.max(0, s.cannonFlashTimer - dt);
+        if (s.cannonIndex >= 0 && s.cannonCycle < 1) {
+          s.cannonCycle = Math.min(1, s.cannonCycle + dt / 4.2);
+        }
       }
-      this.stepSoldiersToSlots(r, r.speed * Math.max(1.25, formSpeedMult * 1.45), dt);
 
-      // Combat firing & melee with High Ground + Skirmish range bonus & Limited Ammo
+      const engagedEnemy =
+        autoEnemy && autoEnemy.aliveCount > 0 && r.center.distanceTo(autoEnemy.center) <= 44
+          ? autoEnemy
+          : null;
+      this.stepSoldiersToSlots(
+        r,
+        r.speed * Math.max(1.25, formSpeedMult * 1.45),
+        dt,
+        engagedEnemy,
+        cameraPos
+      );
+
+      // Combat firing & melee (continuous unlimited ammo — troops keep shooting all battle!)
       r.fireCooldown -= dt;
       if (autoEnemy && autoEnemy.aliveCount > 0) {
         const dist = r.center.distanceTo(autoEnemy.center);
@@ -2503,44 +2482,191 @@ export class NapoleonicBattle {
           (r.type === 'cavalry' || r.type === 'general') &&
           r.order === 'charge' &&
           r.chargeCooldown <= 0 &&
-          dist <= 26
+          dist <= 28
         ) {
           this.resolveCavalryChargeImpact(r, autoEnemy, cameraPos);
           r.chargeCooldown = 7.5;
           r.fireCooldown = 1.4;
         } else if (r.fireCooldown <= 0) {
-          if (r.type === 'artillery' && dist <= effRange && dist > 18 && !wantsMove && r.ammo > 0) {
-            r.ammo--;
+          if (r.type === 'artillery' && dist <= effRange && dist > 18 && !wantsMove) {
             r.revealedTimer = 6.0;
             if (r.shotType === 'canister' && dist <= 125) {
               this.fireCanisterSalvo(r, autoEnemy, cameraPos);
-              r.fireCooldown = 4.6 + Math.random() * 0.9;
+              r.fireCooldown = 4.5 + Math.random() * 0.7;
             } else {
               this.fireArtillerySalvo(r, autoEnemy, cameraPos);
-              r.fireCooldown = 6.4 + Math.random() * 1.4;
+              r.fireCooldown = 5.4 + Math.random() * 1.0;
             }
-          } else if (r.type === 'infantry' && dist <= effRange && dist > 16 && r.ammo > 0) {
-            r.ammo--;
+          } else if (r.type === 'infantry' && dist <= effRange && dist > 18) {
             r.revealedTimer = 5.5;
             this.fireMusketVolley(r, autoEnemy, cameraPos);
-            r.fireCooldown = 4.2 + Math.random() * 0.9;
-          } else if (dist <= 23) {
+            r.fireCooldown = 4.0 + Math.random() * 0.8;
+          } else if (dist <= 26) {
             this.resolveMeleeClash(r, autoEnemy, cameraPos);
-            r.fireCooldown = r.type === 'cavalry' || r.type === 'general' ? 1.25 : 1.9;
+            r.fireCooldown = r.type === 'cavalry' || r.type === 'general' ? 1.3 : 1.9;
           }
         }
       }
     }
   }
 
-  private stepSoldiersToSlots(r: Regiment, maxSpd: number, dt: number): void {
+  private stepSoldiersToSlots(
+    r: Regiment,
+    maxSpd: number,
+    dt: number,
+    engagedEnemy: Regiment | null,
+    cameraPos: THREE.Vector3
+  ): void {
     const cosY = Math.cos(r.facingYaw);
     const sinY = Math.sin(r.facingYaw);
-    for (const s of r.soldiers) {
+    const isMounted = r.type === 'cavalry' || r.type === 'general';
+    const enemySoldiers = engagedEnemy ? engagedEnemy.soldiers : null;
+    const enemyLen = enemySoldiers ? enemySoldiers.length : 0;
+    const canDuel =
+      !!engagedEnemy &&
+      !r.routing &&
+      r.type !== 'artillery' &&
+      enemyLen > 0 &&
+      !(r.formation === 'square' && r.squareReadiness >= 0.85 && r.center.distanceTo(engagedEnemy.center) > 22);
+
+    let duelSoundPlayed = false;
+
+    for (let si = 0; si < r.soldiers.length; si++) {
+      const s = r.soldiers[si];
+
       if (!s.alive) {
-        if (s.fallProgress < 1) s.fallProgress = Math.min(1, s.fallProgress + dt * 3.4);
+        // Ballistic knockback flight & ground tumble for trampled / blasted / shot soldiers!
+        const groundY = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+        if (s.knockVel.lengthSq() > 0.08 || s.pos.y > groundY + 0.05) {
+          s.pos.x += s.knockVel.x * dt;
+          s.pos.y += s.knockVel.y * dt;
+          s.pos.z += s.knockVel.z * dt;
+          s.knockVel.y -= 28 * dt;
+          const newG = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+          if (s.pos.y <= newG) {
+            s.pos.y = newG;
+            if (Math.abs(s.knockVel.y) > 2.2) {
+              s.knockVel.y = -s.knockVel.y * 0.24;
+              s.knockVel.x *= 0.45;
+              s.knockVel.z *= 0.45;
+              s.knockSpin *= 0.4;
+            } else {
+              s.knockVel.set(0, 0, 0);
+              s.knockSpin = 0;
+            }
+          }
+          s.fallProgress = Math.min(1, s.fallProgress + dt * (2.8 + Math.abs(s.knockSpin) * 0.35));
+        } else if (s.fallProgress < 1) {
+          s.fallProgress = Math.min(1, s.fallProgress + dt * 3.4);
+        }
         continue;
       }
+
+      if (s.attackAnimTimer > 0) s.attackAnimTimer = Math.max(0, s.attackAnimTimer - dt);
+      if (s.hitRecoilTimer > 0) s.hitRecoilTimer = Math.max(0, s.hitRecoilTimer - dt);
+      if (s.horseRearTimer > 0) s.horseRearTimer = Math.max(0, s.horseRearTimer - dt);
+      if (s.duelCooldown > 0) s.duelCooldown = Math.max(0, s.duelCooldown - dt);
+
+      // ─── 1-ON-1 INDIVIDUAL SOLDIER MELEE DUELING ───
+      if (canDuel && engagedEnemy && enemySoldiers) {
+        if (
+          !s.duelTarget ||
+          !s.duelTarget.alive ||
+          s.duelTarget.regimentId !== engagedEnemy.id ||
+          s.pos.distanceToSquared(s.duelTarget.pos) > 38 * 38
+        ) {
+          let bestEnemy: SoldierData | null = null;
+          let bestD2 = 34 * 34;
+          const sampleCount = Math.min(12, enemyLen);
+          const stride = Math.max(1, Math.floor(enemyLen / sampleCount));
+          const offset = (si * 7) % enemyLen;
+          for (let k = 0; k < sampleCount; k++) {
+            const cand = enemySoldiers[(offset + k * stride) % enemyLen];
+            if (!cand.alive) continue;
+            const d2 = s.pos.distanceToSquared(cand.pos);
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestEnemy = cand;
+            }
+          }
+          s.duelTarget = bestEnemy;
+        }
+      } else {
+        s.duelTarget = null;
+      }
+
+      if (s.duelTarget && s.duelTarget.alive && engagedEnemy) {
+        const opp = s.duelTarget;
+        const dx = opp.pos.x - s.pos.x;
+        const dz = opp.pos.z - s.pos.z;
+        const d = Math.hypot(dx, dz);
+        const bladeDist = isMounted ? 2.45 : 1.8;
+
+        if (d > bladeDist) {
+          const chaseSpd = maxSpd * 1.18;
+          const step = Math.min(d - bladeDist * 0.85, chaseSpd * dt);
+          if (step > 0 && d > 0.05) {
+            s.pos.x += (dx / d) * step;
+            s.pos.z += (dz / d) * step;
+            s.animPhase += dt * (isMounted ? 16 : 12.5);
+          }
+        } else {
+          // Footwork sway while locked in 1-on-1 combat!
+          s.animPhase += dt * (isMounted ? 9 : 6);
+        }
+
+        // Face opponent directly!
+        const faceAngle = Math.atan2(dx, dz);
+        s.yaw = lerpAngle(s.yaw, faceAngle, Math.min(1, dt * 13));
+
+        // Execute 1-on-1 bayonet thrust / cavalry saber slash!
+        if (d <= bladeDist + 1.25 && s.duelCooldown <= 0) {
+          s.attackAnimTimer = 0.52;
+          s.duelCooldown = isMounted ? 0.9 + Math.random() * 0.55 : 1.15 + Math.random() * 0.75;
+          r.recentCombatTimer = 1.6;
+          engagedEnemy.recentCombatTimer = 1.6;
+
+          if (isMounted && Math.random() < 0.34) {
+            s.horseRearTimer = 0.62;
+          }
+
+          const readySquare =
+            engagedEnemy.type === 'infantry' &&
+            engagedEnemy.formation === 'square' &&
+            engagedEnemy.squareReadiness >= 0.85;
+          const baseDmg = isMounted
+            ? readySquare
+              ? 18
+              : 62
+            : r.formation === 'square' && r.squareReadiness >= 0.85 && engagedEnemy.type === 'cavalry'
+              ? 78
+              : 34;
+
+          const dirX = d > 0.05 ? dx / d : Math.sin(s.yaw);
+          const dirZ = d > 0.05 ? dz / d : Math.cos(s.yaw);
+          const knockForce = isMounted && !readySquare ? 12.5 : 4.2;
+
+          this.damageSoldier(
+            opp,
+            engagedEnemy,
+            baseDmg,
+            r,
+            isMounted ? 'cavalry' : 'musket',
+            dirX,
+            dirZ,
+            knockForce
+          );
+
+          if (!duelSoundPlayed && Math.random() < 0.14) {
+            duelSoundPlayed = true;
+            this.sound.playMeleeClash(s.pos.distanceTo(cameraPos));
+          }
+        }
+
+        s.pos.y = this.terrain.getHeightAt(s.pos.x, s.pos.z);
+        continue;
+      }
+
       const tx = r.center.x + s.slotX * cosY + s.slotZ * sinY;
       const tz = r.center.z - s.slotX * sinY + s.slotZ * cosY;
       const dx = tx - s.pos.x;
@@ -2550,7 +2676,7 @@ export class NapoleonicBattle {
         const step = Math.min(d, maxSpd * dt);
         s.pos.x += (dx / d) * step;
         s.pos.z += (dz / d) * step;
-        s.animPhase += dt * (r.type === 'cavalry' || r.type === 'general' ? 14 : 9.5);
+        s.animPhase += dt * (isMounted ? 14 : 9.5);
       }
 
       // Smoothly deflect individual soldiers around city cottages & church footprints
@@ -2580,10 +2706,11 @@ export class NapoleonicBattle {
     attacker.aimingTimer = 3.2; // Keep muskets leveled horizontally in firing stance!
     target.recentCombatTimer = 2.0;
 
-    // Trigger bright per-soldier flintlock muzzle flashes across the firing line!
+    // Trigger bright per-soldier flintlock muzzle flashes & shoulder recoil across the firing line!
     for (const sh of livingShooters) {
-      if (Math.random() < 0.72) {
-        sh.muzzleFlashTimer = 0.14 + Math.random() * 0.1;
+      if (Math.random() < 0.78) {
+        sh.muzzleFlashTimer = 0.16 + Math.random() * 0.12;
+        sh.hitRecoilTimer = 0.15;
       }
     }
 
@@ -2617,24 +2744,36 @@ export class NapoleonicBattle {
       (target.inForest && target.type === 'infantry' ? 0.6 : 1.0) *
       (target.entrenched ? 0.45 : 1.0);
 
-    const hitChance = 0.11 * heightBonus * cityAtkBonus * formFireMult;
+    const hitChance = 0.1 * heightBonus * cityAtkBonus * formFireMult;
     let streaksSpawned = 0;
 
     for (const sh of livingShooters) {
       const victim = livingTargets[Math.floor(Math.random() * livingTargets.length)];
-      if (streaksSpawned < 10 && Math.random() < 0.28) {
+      if (streaksSpawned < 22 && Math.random() < 0.25) {
         this.spawnMusketStreak(
           new THREE.Vector3(sh.pos.x, sh.pos.y + 1.5, sh.pos.z),
           new THREE.Vector3(
-            victim.pos.x + (Math.random() - 0.5) * 3,
+            victim.pos.x + (Math.random() - 0.5) * 1.6,
             victim.pos.y + 1.3,
-            victim.pos.z + (Math.random() - 0.5) * 3
+            victim.pos.z + (Math.random() - 0.5) * 1.6
           )
         );
         streaksSpawned++;
       }
       if (Math.random() < hitChance && victim.alive) {
-        this.damageSoldier(victim, target, 24 * targetDefense, attacker, 'musket');
+        const dx = victim.pos.x - sh.pos.x;
+        const dz = victim.pos.z - sh.pos.z;
+        const len = Math.max(0.1, Math.hypot(dx, dz));
+        this.damageSoldier(
+          victim,
+          target,
+          28 * targetDefense,
+          attacker,
+          'musket',
+          dx / len,
+          dz / len,
+          5.8
+        );
       }
     }
 
@@ -2650,7 +2789,9 @@ export class NapoleonicBattle {
     target.recentCombatTimer = 2.5;
 
     for (const gun of guns) {
-      const start = new THREE.Vector3(gun.pos.x, gun.pos.y + 1.5, gun.pos.z);
+      gun.cannonCycle = Math.random() * 0.025;
+      gun.cannonFlashTimer = 0.28;
+      const start = new THREE.Vector3(gun.pos.x + Math.sin(gun.yaw) * 3.8, gun.pos.y + 1.5, gun.pos.z + Math.cos(gun.yaw) * 3.8);
       this.spawnSmoke(start, 4.8, 2.5, '#f0f0ea');
 
       // Spray 4 visible grapeshot streaks per cannon!
@@ -2669,12 +2810,15 @@ export class NapoleonicBattle {
       }
     }
 
-    const hits = Math.min(livingTargets.length, Math.ceil(guns.length * 2.2));
+    const hits = Math.min(livingTargets.length, Math.ceil(guns.length * 2.6));
     const def = (target.inCity ? 0.55 : 1.0) * (target.inForest ? 0.7 : 1.0);
     for (let i = 0; i < hits; i++) {
       const victim = livingTargets[Math.floor(Math.random() * livingTargets.length)];
       if (victim && victim.alive) {
-        this.damageSoldier(victim, target, 95 * def, battery, 'artillery');
+        const dx = victim.pos.x - battery.center.x;
+        const dz = victim.pos.z - battery.center.z;
+        const len = Math.max(0.1, Math.hypot(dx, dz));
+        this.damageSoldier(victim, target, 98 * def, battery, 'artillery', dx / len, dz / len, 11.5);
       }
     }
 
@@ -2690,7 +2834,13 @@ export class NapoleonicBattle {
     battery.recentCombatTimer = 2.0;
 
     for (const gun of guns) {
-      const start = new THREE.Vector3(gun.pos.x, gun.pos.y + 1.6, gun.pos.z);
+      gun.cannonCycle = Math.random() * 0.025;
+      gun.cannonFlashTimer = 0.28;
+      const start = new THREE.Vector3(
+        gun.pos.x + Math.sin(gun.yaw) * 3.8,
+        gun.pos.y + 1.55,
+        gun.pos.z + Math.cos(gun.yaw) * 3.8
+      );
       const aim = new THREE.Vector3(
         target.center.x + (Math.random() - 0.5) * 20,
         target.center.y + 0.5,
@@ -2742,27 +2892,55 @@ export class NapoleonicBattle {
     const forestPenalty = cav.inForest ? 0.55 : 1.0;
     const fatigueFactor = cav.stamina < 25 ? 0.72 : 1.0;
 
-    if (target.type === 'infantry' && target.formation === 'square') {
+    // Animate charging horses rearing & riders slashing on collision!
+    for (const rider of cav.soldiers) {
+      if (!rider.alive) continue;
+      rider.attackAnimTimer = 0.55;
+      if (Math.random() < 0.45) rider.horseRearTimer = 0.55 + Math.random() * 0.22;
+    }
+
+    // ONLY a fully closed Square (squareReadiness >= 0.85) repulses cavalry!
+    if (target.type === 'infantry' && target.formation === 'square' && target.squareReadiness >= 0.85) {
       const livingCav = cav.soldiers.filter((s) => s.alive);
-      const cavLosses = Math.min(livingCav.length, Math.ceil(target.aliveCount * 0.16));
+      for (const rdr of livingCav) {
+        rdr.horseRearTimer = 0.78;
+      }
+      const cavLosses = Math.min(livingCav.length, Math.ceil(target.aliveCount * 0.14));
       for (let i = 0; i < cavLosses; i++) {
-        this.damageSoldier(livingCav[i], cav, 145);
+        this.damageSoldier(
+          livingCav[i],
+          cav,
+          155,
+          target,
+          'musket',
+          -atkDir.x,
+          -atkDir.y,
+          9.5
+        );
       }
       this.dropMorale(cav, 38);
       this.onCallout?.('REPULSED BY SQUARE!', cav.center, '#ff9d5c');
       this.spawnSmoke(cav.center.clone().add(new THREE.Vector3(0, 1.5, 0)), 3.8, 1.8, '#eef0ee');
-      this.sound.playMusketVolley(cav.center.distanceTo(cameraPos), 12);
+      this.sound.playMusketVolley(cav.center.distanceTo(cameraPos), 14);
       return;
     }
 
     let impactKills = 0;
     let moraleShock = 0;
 
-    if (target.type === 'artillery') {
+    if (target.type === 'infantry' && target.formation === 'square' && target.squareReadiness < 0.85) {
+      // Caught mid-formation before the square closed — devastating cavalry breakthrough!
+      impactKills = Math.ceil(cav.aliveCount * 0.78 * downhillBonus * forestPenalty * fatigueFactor);
+      moraleShock = 82;
+      target.formation = 'line';
+      target.squareReadiness = 0;
+      this.applyFormationSlots(target);
+      this.onCallout?.('CAUGHT FORMING SQUARE!', target.center, '#ff4d42');
+    } else if (target.type === 'artillery') {
       const barrierFactor = target.entrenched && !isFlankOrRear ? 0.65 : 1.0;
       if (isFlankOrRear && target.entrenched) this.clearBarrier(target);
-      impactKills = Math.ceil(cav.aliveCount * 0.65 * barrierFactor * downhillBonus * fatigueFactor);
-      moraleShock = 74 * barrierFactor;
+      impactKills = Math.ceil(cav.aliveCount * 0.68 * barrierFactor * downhillBonus * fatigueFactor);
+      moraleShock = 76 * barrierFactor;
       this.onCallout?.('GUNS OVERRUN!', target.center, '#f5d47a');
     } else if (target.type === 'infantry') {
       if (isFlankOrRear) {
@@ -2774,14 +2952,23 @@ export class NapoleonicBattle {
         moraleShock = target.inCity ? 24 : 44;
       }
     } else {
-      impactKills = Math.ceil(cav.aliveCount * 0.3 * downhillBonus * forestPenalty * fatigueFactor);
+      impactKills = Math.ceil(cav.aliveCount * 0.32 * downhillBonus * forestPenalty * fatigueFactor);
       moraleShock = 28;
     }
 
     for (let i = 0; i < impactKills; i++) {
       const victim = livingTargets[Math.floor(Math.random() * livingTargets.length)];
       if (victim && victim.alive) {
-        this.damageSoldier(victim, target, 145, cav, 'cavalry');
+        this.damageSoldier(
+          victim,
+          target,
+          160,
+          cav,
+          'cavalry',
+          atkDir.x + (Math.random() - 0.5) * 0.45,
+          atkDir.y + (Math.random() - 0.5) * 0.45,
+          15.0
+        );
       }
     }
 
@@ -2809,23 +2996,33 @@ export class NapoleonicBattle {
     const tgtFwd = new THREE.Vector2(Math.sin(target.facingYaw), Math.cos(target.facingYaw));
     const isFlankOrRear = atkDir.dot(tgtFwd) >= -0.5;
 
+    const targetSquareReady = target.formation === 'square' && target.squareReadiness >= 0.85;
+    const attackerSquareReady = attacker.formation === 'square' && attacker.squareReadiness >= 0.85;
+
     let shockMult = 1.0;
     if (attacker.type === 'artillery') {
       shockMult = 0.22;
     } else if (attacker.type === 'cavalry' || attacker.type === 'general') {
-      if (target.formation === 'square') shockMult = 0.28;
+      if (targetSquareReady) shockMult = 0.28;
       else if (target.type === 'artillery')
         shockMult = target.entrenched && !isFlankOrRear ? 2.2 : 3.8;
       else if (isFlankOrRear) shockMult = 3.2;
       else if (target.inCity || attacker.inForest) shockMult = 0.65;
       else shockMult = 2.3;
     } else if (attacker.type === 'infantry') {
-      if (attacker.formation === 'square' && target.type === 'cavalry') shockMult = 2.2;
+      if (attackerSquareReady && target.type === 'cavalry') shockMult = 2.2;
       else if (attacker.formation === 'column') shockMult = 1.4;
     }
 
+    const isCavAtk = attacker.type === 'cavalry' || attacker.type === 'general';
+    for (const s of attacker.soldiers) {
+      if (!s.alive) continue;
+      if (Math.random() < 0.35) s.attackAnimTimer = 0.48;
+      if (isCavAtk && Math.random() < 0.16) s.horseRearTimer = 0.58;
+    }
+
     const targetDefense = target.inCity ? 0.6 : 1.0;
-    const strikes = Math.max(1, Math.ceil(attacker.aliveCount * 0.2 * shockMult));
+    const strikes = Math.max(1, Math.ceil(attacker.aliveCount * 0.12 * shockMult));
 
     for (let i = 0; i < strikes; i++) {
       const victim = livingTargets[Math.floor(Math.random() * livingTargets.length)];
@@ -2835,12 +3032,15 @@ export class NapoleonicBattle {
           target,
           34 * shockMult * downhillBonus * fatigueFactor * targetDefense,
           attacker,
-          attacker.type === 'cavalry' || attacker.type === 'general' ? 'cavalry' : 'musket'
+          isCavAtk ? 'cavalry' : 'musket',
+          atkDir.x,
+          atkDir.y,
+          isCavAtk ? 11.0 : 4.5
         );
       }
     }
 
-    if ((attacker.type === 'cavalry' || attacker.type === 'general') && target.formation !== 'square') {
+    if (isCavAtk && !targetSquareReady) {
       this.dropMorale(target, isFlankOrRear || target.type === 'artillery' ? 28 : 14);
     }
 
@@ -2966,8 +3166,20 @@ export class NapoleonicBattle {
             for (const s of r.soldiers) {
               if (!s.alive) continue;
               const d = s.pos.distanceTo(impact);
-              if (d < 9.5) {
-                this.damageSoldier(s, r, (1 - d / 9.5) * 82 * mult, undefined, 'artillery');
+              if (d < 10.5) {
+                const bx = s.pos.x - impact.x;
+                const bz = s.pos.z - impact.z;
+                const blen = Math.max(0.1, Math.hypot(bx, bz));
+                this.damageSoldier(
+                  s,
+                  r,
+                  (1 - d / 10.5) * 95 * mult,
+                  undefined,
+                  'artillery',
+                  bx / blen,
+                  bz / blen,
+                  14.5 * (1 - d / 12)
+                );
               }
             }
           }
@@ -2984,19 +3196,44 @@ export class NapoleonicBattle {
     reg: Regiment,
     amount: number,
     attacker?: Regiment,
-    cause: 'musket' | 'cavalry' | 'artillery' | 'ice' = 'musket'
+    cause: 'musket' | 'cavalry' | 'artillery' | 'ice' = 'musket',
+    knockDirX = 0,
+    knockDirZ = 0,
+    knockStrength = 0
   ): void {
     if (!s.alive) return;
     s.hp -= amount;
+    s.hitRecoilTimer = 0.36;
+
     if (s.hp <= 0) {
       s.alive = false;
+      s.duelTarget = null;
       reg.aliveCount = Math.max(0, reg.aliveCount - 1);
+
+      if (knockStrength > 0.1 && (knockDirX !== 0 || knockDirZ !== 0)) {
+        const len = Math.max(0.01, Math.hypot(knockDirX, knockDirZ));
+        const nx = knockDirX / len;
+        const nz = knockDirZ / len;
+        s.fallDir = Math.atan2(nx, nz);
+        const speed = knockStrength * (0.75 + Math.random() * 0.5);
+        const lift =
+          cause === 'cavalry' || cause === 'artillery'
+            ? 5.2 + Math.random() * 4.5
+            : 2.0 + Math.random() * 1.8;
+        s.knockVel.set(nx * speed, lift, nz * speed);
+        s.knockSpin =
+          (cause === 'cavalry' || cause === 'artillery' ? 5.5 : 1.5) *
+          (Math.random() < 0.5 ? 1 : -1);
+      } else {
+        s.fallDir = s.yaw;
+      }
+
       if (attacker) attacker.killsInflicted++;
       if (cause === 'musket') this.musketKills++;
       else if (cause === 'cavalry') this.cavalryKills++;
       else if (cause === 'artillery') this.artilleryKills++;
       else if (cause === 'ice') this.iceKills++;
-      this.dropMorale(reg, reg.type === 'artillery' ? 4.2 : 1.8);
+      this.dropMorale(reg, reg.type === 'artillery' ? 4.2 : 1.5);
 
       // General regiment wiped out -> Army-wide morale shock!
       if (reg.type === 'general' && reg.aliveCount === 0) {
@@ -3138,43 +3375,88 @@ export class NapoleonicBattle {
           this.cannonCarriageMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
           this.cannonWheelMesh.setMatrixAt(s.cannonIndex * 2, this.dummy.matrix);
           this.cannonWheelMesh.setMatrixAt(s.cannonIndex * 2 + 1, this.dummy.matrix);
+          this.cannonFlashMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
         }
         continue;
       }
       const isMounted = s.type === 'cavalry' || s.type === 'general';
-      const isAiming = s.alive && s.type === 'infantry' && !!reg && reg.aimingTimer > 0;
+      const isAiming =
+        s.alive &&
+        s.type === 'infantry' &&
+        !!reg &&
+        reg.aimingTimer > 0 &&
+        s.attackAnimTimer <= 0 &&
+        !s.duelTarget;
       const isKneeling = isAiming && reg?.formation === 'line' && s.slotRank === 0;
       const crouchY = isKneeling ? -0.32 : 0;
 
-      const rideY = isMounted ? 1.15 : 0;
+      // 1-on-1 combat & hit-reaction animation curves!
+      const atkPulse = s.alive && s.attackAnimTimer > 0 ? Math.sin((s.attackAnimTimer / 0.52) * Math.PI) : 0;
+      const hitPulse = s.alive && s.hitRecoilTimer > 0 ? Math.sin((s.hitRecoilTimer / 0.36) * Math.PI) : 0;
+      const rearPulse =
+        s.alive && isMounted && s.horseRearTimer > 0
+          ? Math.sin((s.horseRearTimer / 0.78) * Math.PI)
+          : 0;
+
+      // Artillery crew swabbing/ramming/pushing animation synced to their cannon's cycle!
+      let crewPump = 0;
+      let crewPushLean = 0;
+      let crewShiftBack = 0;
+      if (s.alive && s.type === 'artillery' && reg) {
+        const gunLeader = reg.soldiers[s.slotIndex % 6];
+        const cyc = gunLeader ? gunLeader.cannonCycle : 1;
+        if (cyc < 0.08) {
+          crewShiftBack = (cyc / 0.08) * 1.1;
+          crewPushLean = -0.25;
+        } else if (cyc < 0.65) {
+          crewShiftBack = 1.1;
+          crewPump = Math.sin(cyc * 48 + s.slotIndex) * 0.55;
+        } else if (cyc < 1.0) {
+          const u = (cyc - 0.65) / 0.35;
+          const ease = u * u * (3 - 2 * u);
+          crewShiftBack = 1.1 * (1 - ease);
+          crewPushLean = 0.32;
+        }
+      }
+
+      const rideY = isMounted ? 1.15 + rearPulse * 0.52 : 0;
       const stride = s.alive && !isKneeling ? Math.sin(s.animPhase) * 0.45 : 0;
       const bob = s.alive && !isKneeling ? Math.abs(Math.sin(s.animPhase)) * 0.12 : 0;
-      const fallAngle = s.alive ? 0 : -s.fallProgress * Math.PI * 0.48;
-      const fallDrop = s.alive ? 0 : s.fallProgress * 0.55;
 
-      const sinY = Math.sin(s.yaw);
-      const cosY = Math.cos(s.yaw);
+      const bodyYaw = s.alive ? s.yaw : s.fallDir;
+      const sinY = Math.sin(bodyYaw);
+      const cosY = Math.cos(bodyYaw);
       const rx = cosY;
       const rz = -sinY;
 
-      this.dummy.position.set(s.pos.x, s.pos.y + 1.14 + rideY + bob + crouchY - fallDrop, s.pos.z);
-      this.dummy.rotation.set(fallAngle, s.yaw, 0);
+      const tumbleExtra = !s.alive && s.knockSpin !== 0 ? s.fallProgress * s.knockSpin * 0.45 : 0;
+      const fallAngle = s.alive
+        ? atkPulse * (isMounted ? 0.24 : 0.32) - hitPulse * 0.38 + crewPushLean
+        : -s.fallProgress * Math.PI * 0.48 + tumbleExtra;
+      const fallDrop = s.alive ? 0 : s.fallProgress * 0.62;
+      const lungeFwd = s.alive ? (isMounted ? 0 : atkPulse * 0.42) - hitPulse * 0.22 - crewShiftBack : 0;
+
+      const px = s.pos.x + sinY * lungeFwd;
+      const pz = s.pos.z + cosY * lungeFwd;
+
+      this.dummy.position.set(px, s.pos.y + 1.14 + rideY + bob + crouchY - fallDrop, pz);
+      this.dummy.rotation.set(fallAngle, bodyYaw, 0);
       this.dummy.scale.setScalar(1);
       this.dummy.updateMatrix();
       this.coatMesh.setMatrixAt(i, this.dummy.matrix);
 
-      this.dummy.position.set(s.pos.x, s.pos.y + 1.18 + rideY + bob + crouchY - fallDrop, s.pos.z);
-      this.dummy.rotation.set(fallAngle, s.yaw, 0);
+      this.dummy.position.set(px, s.pos.y + 1.18 + rideY + bob + crouchY - fallDrop, pz);
+      this.dummy.rotation.set(fallAngle, bodyYaw, 0);
       this.dummy.updateMatrix();
       this.beltMesh.setMatrixAt(i, this.dummy.matrix);
 
       if (!isMounted) {
         this.dummy.position.set(
-          s.pos.x - sinY * 0.24,
+          px - sinY * 0.24,
           s.pos.y + 1.18 + bob + crouchY - fallDrop,
-          s.pos.z - cosY * 0.24
+          pz - cosY * 0.24
         );
-        this.dummy.rotation.set(fallAngle, s.yaw, 0);
+        this.dummy.rotation.set(fallAngle, bodyYaw, 0);
         this.dummy.scale.setScalar(1);
       } else {
         this.dummy.position.set(0, -999, 0);
@@ -3184,117 +3466,166 @@ export class NapoleonicBattle {
       this.packMesh.setMatrixAt(i, this.dummy.matrix);
 
       this.dummy.position.set(
-        s.pos.x,
+        px,
         s.pos.y + 1.66 + rideY + bob + crouchY - fallDrop * 1.35,
-        s.pos.z
+        pz
       );
-      this.dummy.rotation.set(fallAngle, s.yaw, 0);
+      this.dummy.rotation.set(fallAngle, bodyYaw, 0);
       this.dummy.scale.setScalar(1);
       this.dummy.updateMatrix();
       this.faceMesh.setMatrixAt(i, this.dummy.matrix);
 
       this.dummy.position.set(
-        s.pos.x,
+        px,
         s.pos.y + 1.98 + rideY + bob + crouchY - fallDrop * 1.45,
-        s.pos.z
+        pz
       );
-      this.dummy.rotation.set(fallAngle, s.yaw, 0);
+      this.dummy.rotation.set(fallAngle, bodyYaw, 0);
       this.dummy.updateMatrix();
       this.shakoMesh.setMatrixAt(i, this.dummy.matrix);
 
       this.dummy.position.set(
-        s.pos.x,
+        px,
         s.pos.y + 2.3 + rideY + bob + crouchY - fallDrop * 1.55,
-        s.pos.z
+        pz
       );
-      this.dummy.rotation.set(fallAngle, s.yaw, 0);
+      this.dummy.rotation.set(fallAngle, bodyYaw, 0);
       this.dummy.updateMatrix();
       this.plumeMesh.setMatrixAt(i, this.dummy.matrix);
 
       this.dummy.position.set(
-        s.pos.x - rx * 0.14,
+        px - rx * 0.14,
         s.pos.y + 0.4 + rideY * 0.65 + crouchY * 0.5 - fallDrop * 0.4,
-        s.pos.z - rz * 0.14
+        pz - rz * 0.14
       );
       this.dummy.rotation.set(
-        s.alive ? (isMounted ? 0.35 : isKneeling ? 0.85 : stride) : fallAngle,
-        s.yaw,
+        s.alive ? (isMounted ? 0.35 - rearPulse * 0.25 : isKneeling ? 0.85 : stride) : fallAngle,
+        bodyYaw,
         0
       );
       this.dummy.updateMatrix();
       this.leftLegMesh.setMatrixAt(i, this.dummy.matrix);
 
       this.dummy.position.set(
-        s.pos.x + rx * 0.14,
+        px + rx * 0.14,
         s.pos.y + 0.4 + rideY * 0.65 + crouchY * 0.5 - fallDrop * 0.4,
-        s.pos.z + rz * 0.14
+        pz + rz * 0.14
       );
       this.dummy.rotation.set(
-        s.alive ? (isMounted ? 0.35 : isKneeling ? -0.6 : -stride) : fallAngle,
-        s.yaw,
+        s.alive ? (isMounted ? 0.35 - rearPulse * 0.25 : isKneeling ? -0.6 : -stride) : fallAngle,
+        bodyYaw,
         0
       );
       this.dummy.updateMatrix();
       this.rightLegMesh.setMatrixAt(i, this.dummy.matrix);
 
+      const leftArmRot = !s.alive
+        ? fallAngle
+        : isAiming
+          ? -1.25
+          : atkPulse > 0
+            ? isMounted
+              ? -0.7
+              : -1.45 - atkPulse * 0.35
+            : -0.45 - stride * 0.3 + crewPump;
+      const rightArmRot = !s.alive
+        ? fallAngle
+        : isAiming
+          ? -1.35
+          : atkPulse > 0
+            ? isMounted
+              ? -2.55 + atkPulse * 2.1 // Sweeping overhead cavalry saber slash!
+              : -1.55 - atkPulse * 0.35 // Aggressive bayonet thrust!
+            : -0.65 - crewPump;
+
       this.dummy.position.set(
-        s.pos.x - rx * 0.34,
+        px - rx * 0.34,
         s.pos.y + 1.18 + rideY + bob + crouchY - fallDrop,
-        s.pos.z - rz * 0.34
+        pz - rz * 0.34
       );
-      this.dummy.rotation.set(s.alive ? (isAiming ? -1.25 : -0.45 - stride * 0.3) : fallAngle, s.yaw, 0);
+      this.dummy.rotation.set(leftArmRot, bodyYaw, 0);
       this.dummy.updateMatrix();
       this.leftArmMesh.setMatrixAt(i, this.dummy.matrix);
 
       this.dummy.position.set(
-        s.pos.x + rx * 0.34,
+        px + rx * 0.34,
         s.pos.y + 1.18 + rideY + bob + crouchY - fallDrop,
-        s.pos.z + rz * 0.34
+        pz + rz * 0.34
       );
-      this.dummy.rotation.set(s.alive ? (isAiming ? -1.35 : -0.65) : fallAngle, s.yaw, 0);
+      this.dummy.rotation.set(rightArmRot, bodyYaw, 0);
       this.dummy.updateMatrix();
       this.rightArmMesh.setMatrixAt(i, this.dummy.matrix);
 
-      // Flintlock Musket: sloped at shoulder-arms when marching, leveled straight forward when firing!
+      // Flintlock Musket / Cavalry Saber: shouldered when marching, leveled when firing, lunged/slashed in 1-on-1 melee!
+      const isMeleeThrust = s.alive && !isMounted && (atkPulse > 0 || !!s.duelTarget);
+      const isSaberSlash = s.alive && isMounted && (atkPulse > 0 || !!s.duelTarget);
       const musketPitch = !s.alive
         ? Math.PI * 0.5
-        : isMounted
-          ? -0.78
-          : isAiming
-            ? 0.02
-            : -0.62;
-      const forwardPush = isAiming ? 0.72 : 0.34;
-      const heightBoost = isAiming ? 1.36 : 1.32;
+        : isSaberSlash
+          ? -2.0 + atkPulse * 2.35
+          : isMounted
+            ? -0.78
+            : isMeleeThrust
+              ? 0.06 - atkPulse * 0.14
+              : isAiming
+                ? 0.02 - hitPulse * 0.18
+                : -0.62;
+      const forwardPush = isMeleeThrust
+        ? 0.85 + atkPulse * 0.65
+        : isAiming
+          ? 0.72 - hitPulse * 0.16
+          : isSaberSlash
+            ? 0.55 + atkPulse * 0.45
+            : 0.34;
+      const heightBoost = isSaberSlash
+        ? 1.55 - atkPulse * 0.35
+        : isAiming || isMeleeThrust
+          ? 1.36
+          : 1.32;
 
-      const wx = s.pos.x + rx * 0.34 + sinY * forwardPush;
-      const wz = s.pos.z + rz * 0.34 + cosY * forwardPush;
+      const wx = px + rx * 0.34 + sinY * forwardPush;
+      const wz = pz + rz * 0.34 + cosY * forwardPush;
       this.dummy.position.set(wx, s.pos.y + heightBoost + rideY + bob + crouchY - fallDrop, wz);
-      this.dummy.rotation.set(musketPitch, s.yaw, 0);
+      this.dummy.rotation.set(musketPitch, bodyYaw, 0);
       this.dummy.scale.setScalar(1);
       this.dummy.updateMatrix();
       this.musketWoodMesh.setMatrixAt(i, this.dummy.matrix);
 
-      // Silver steel barrel + bayonet extending forward from musket stock
-      const barrelOffset = isAiming ? 1.55 : 0.96;
-      const barrelYOffset = !s.alive ? 0 : isMounted ? 0.68 : isAiming ? 0.03 : 0.62;
-      const bx = s.pos.x + rx * 0.34 + sinY * barrelOffset;
-      const bz = s.pos.z + rz * 0.34 + cosY * barrelOffset;
+      // Silver steel barrel + bayonet (or gleaming cavalry saber blade!)
+      const barrelOffset = isMeleeThrust
+        ? 1.68 + atkPulse * 0.75
+        : isAiming
+          ? 1.55 - hitPulse * 0.16
+          : isSaberSlash
+            ? 0.95 + atkPulse * 0.65
+            : 0.96;
+      const barrelYOffset = !s.alive
+        ? 0
+        : isSaberSlash
+          ? 0.75 - atkPulse * 0.85
+          : isMounted
+            ? 0.68
+            : isAiming || isMeleeThrust
+              ? 0.04
+              : 0.62;
+      const bx = px + rx * 0.34 + sinY * barrelOffset;
+      const bz = pz + rz * 0.34 + cosY * barrelOffset;
       this.dummy.position.set(
         bx,
         s.pos.y + heightBoost + barrelYOffset + rideY + bob + crouchY - fallDrop,
         bz
       );
-      this.dummy.rotation.set(musketPitch, s.yaw, 0);
+      this.dummy.rotation.set(musketPitch, bodyYaw, 0);
       this.dummy.updateMatrix();
       this.bayonetSteelMesh.setMatrixAt(i, this.dummy.matrix);
 
       // Individual Flintlock Muzzle Flash burst at musket tip!
       if (s.alive && s.muzzleFlashTimer > 0) {
-        const fx = s.pos.x + rx * 0.34 + sinY * 2.15;
-        const fz = s.pos.z + rz * 0.34 + cosY * 2.15;
+        const fx = px + rx * 0.34 + sinY * 2.18;
+        const fz = pz + rz * 0.34 + cosY * 2.18;
         this.dummy.position.set(fx, s.pos.y + heightBoost + 0.05 + crouchY, fz);
-        this.dummy.rotation.set(s.muzzleFlashTimer * 20, s.yaw, 0);
-        const fScale = 0.75 + s.muzzleFlashTimer * 4.5;
+        this.dummy.rotation.set(s.muzzleFlashTimer * 20, bodyYaw, 0);
+        const fScale = 0.78 + s.muzzleFlashTimer * 4.5;
         this.dummy.scale.set(fScale, fScale, fScale * 1.6);
       } else {
         this.dummy.position.set(0, -999, 0);
@@ -3305,46 +3636,52 @@ export class NapoleonicBattle {
 
       if (s.horseIndex >= 0) {
         const gallop = s.alive ? Math.sin(s.animPhase) * 0.52 : 0;
+        const rearPitch = -rearPulse * 0.56;
+        const rearLift = rearPulse * 0.48;
 
-        this.dummy.position.set(s.pos.x, s.pos.y + 1.05 + bob * 1.4 - fallDrop, s.pos.z);
-        this.dummy.rotation.set(fallAngle * 0.8, s.yaw, 0);
+        this.dummy.position.set(s.pos.x, s.pos.y + 1.05 + bob * 1.4 + rearLift - fallDrop, s.pos.z);
+        this.dummy.rotation.set(s.alive ? rearPitch : fallAngle * 0.8, bodyYaw, 0);
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
         this.horseBodyMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
-          s.pos.x + sinY * 0.95,
-          s.pos.y + 1.56 + bob * 1.4 - fallDrop,
-          s.pos.z + cosY * 0.95
+          s.pos.x + sinY * (0.95 - rearPulse * 0.2),
+          s.pos.y + 1.56 + bob * 1.4 + rearLift * 1.8 - fallDrop,
+          s.pos.z + cosY * (0.95 - rearPulse * 0.2)
         );
-        this.dummy.rotation.set(0.45 + fallAngle * 0.7, s.yaw, 0);
+        this.dummy.rotation.set(0.45 + (s.alive ? rearPitch * 0.8 : fallAngle * 0.7), bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseNeckMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
-          s.pos.x + sinY * 1.32,
-          s.pos.y + 1.9 + bob * 1.4 - fallDrop,
-          s.pos.z + cosY * 1.32
+          s.pos.x + sinY * (1.32 - rearPulse * 0.28),
+          s.pos.y + 1.9 + bob * 1.4 + rearLift * 2.1 - fallDrop,
+          s.pos.z + cosY * (1.32 - rearPulse * 0.28)
         );
-        this.dummy.rotation.set(0.28 + fallAngle * 0.7, s.yaw, 0);
+        this.dummy.rotation.set(0.28 + (s.alive ? rearPitch * 0.6 : fallAngle * 0.7), bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseHeadMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
           s.pos.x - sinY * 1.15,
-          s.pos.y + 1.02 + bob - fallDrop,
+          s.pos.y + 1.02 + bob - rearLift * 0.5 - fallDrop,
           s.pos.z - cosY * 1.15
         );
-        this.dummy.rotation.set(-0.55 + fallAngle * 0.5, s.yaw, 0);
+        this.dummy.rotation.set(-0.55 + (s.alive ? rearPitch * 0.4 : fallAngle * 0.5), bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseTailMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
         this.dummy.position.set(
-          s.pos.x + sinY * 0.68,
-          s.pos.y + 0.48 - fallDrop * 0.4,
-          s.pos.z + cosY * 0.68
+          s.pos.x + sinY * (0.68 - rearPulse * 0.1),
+          s.pos.y + 0.48 + rearLift * 1.95 - fallDrop * 0.4,
+          s.pos.z + cosY * (0.68 - rearPulse * 0.1)
         );
-        this.dummy.rotation.set(s.alive ? gallop : fallAngle, s.yaw, 0);
+        this.dummy.rotation.set(
+          s.alive ? (rearPulse > 0.05 ? -0.95 - Math.sin(s.animPhase * 2) * 0.35 : gallop) : fallAngle,
+          bodyYaw,
+          0
+        );
         this.dummy.updateMatrix();
         this.horseLegFrontMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
 
@@ -3353,36 +3690,72 @@ export class NapoleonicBattle {
           s.pos.y + 0.48 - fallDrop * 0.4,
           s.pos.z - cosY * 0.68
         );
-        this.dummy.rotation.set(s.alive ? -gallop : fallAngle, s.yaw, 0);
+        this.dummy.rotation.set(s.alive ? (rearPulse > 0.05 ? 0.25 : -gallop) : fallAngle, bodyYaw, 0);
         this.dummy.updateMatrix();
         this.horseLegBackMesh.setMatrixAt(s.horseIndex, this.dummy.matrix);
       }
 
       if (s.cannonIndex >= 0) {
-        const cx = s.pos.x + sinY * 2.4;
-        const cz = s.pos.z + cosY * 2.4;
+        // ─── FULL NAPOLEONIC CANNON RECOIL -> SWAB/RELOAD -> ROLL-UP ANIMATION ───
+        const cyc = s.cannonCycle;
+        let recoilDist = 0;
+        let kickPitch = 0;
+        let kickHop = 0;
+
+        if (cyc < 0.08) {
+          // Violent blast recoil kicking the gun backward 2.45m!
+          const t = cyc / 0.08;
+          recoilDist = 2.45 * Math.sin(t * Math.PI * 0.5);
+          kickPitch = -0.18 * Math.sin(t * Math.PI);
+          kickHop = 0.22 * Math.sin(t * Math.PI);
+        } else if (cyc < 0.65) {
+          // Rests recoiled while artillery crew swabs, rams & reloads!
+          recoilDist = 2.45;
+        } else if (cyc < 1.0) {
+          // Crew rolls the heavy carriage smoothly back forward into battery!
+          const u = (cyc - 0.65) / 0.35;
+          const ease = u * u * (3 - 2 * u);
+          recoilDist = 2.45 * (1 - ease);
+        }
+
+        const wheelSpin = -recoilDist / 0.75; // True rolling wheel radians!
+        const cx = s.pos.x + sinY * (2.6 - recoilDist);
+        const cz = s.pos.z + cosY * (2.6 - recoilDist);
         const cy = this.terrain.getHeightAt(cx, cz);
 
-        this.dummy.position.set(cx, cy + 1.05, cz);
-        this.dummy.rotation.set(-0.08, s.yaw, 0);
+        this.dummy.position.set(cx, cy + 1.05 + kickHop, cz);
+        this.dummy.rotation.set(-0.08 + kickPitch, s.yaw, 0);
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
         this.cannonBarrelMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
 
-        this.dummy.position.set(cx - sinY * 0.35, cy + 0.62, cz - cosY * 0.35);
-        this.dummy.rotation.set(0, s.yaw, 0);
+        this.dummy.position.set(cx - sinY * 0.35, cy + 0.62 + kickHop * 0.6, cz - cosY * 0.35);
+        this.dummy.rotation.set(kickPitch * 0.5, s.yaw, 0);
         this.dummy.updateMatrix();
         this.cannonCarriageMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
 
-        this.dummy.position.set(cx + rx * 0.72, cy + 0.75, cz + rz * 0.72);
-        this.dummy.rotation.set(0, s.yaw, 0);
+        this.dummy.position.set(cx + rx * 0.72, cy + 0.75 + kickHop * 0.4, cz + rz * 0.72);
+        this.dummy.rotation.set(wheelSpin, s.yaw, 0);
         this.dummy.updateMatrix();
         this.cannonWheelMesh.setMatrixAt(s.cannonIndex * 2, this.dummy.matrix);
 
-        this.dummy.position.set(cx - rx * 0.72, cy + 0.75, cz - rz * 0.72);
-        this.dummy.rotation.set(0, s.yaw, 0);
+        this.dummy.position.set(cx - rx * 0.72, cy + 0.75 + kickHop * 0.4, cz - rz * 0.72);
+        this.dummy.rotation.set(wheelSpin, s.yaw, 0);
         this.dummy.updateMatrix();
         this.cannonWheelMesh.setMatrixAt(s.cannonIndex * 2 + 1, this.dummy.matrix);
+
+        // Bright orange-gold cannon muzzle blast flame!
+        if (s.cannonFlashTimer > 0) {
+          const ft = s.cannonFlashTimer / 0.28;
+          this.dummy.position.set(cx + sinY * 1.9, cy + 1.2 + kickHop, cz + cosY * 1.9);
+          this.dummy.rotation.set(s.cannonFlashTimer * 18, s.yaw, 0);
+          this.dummy.scale.set(0.9 + ft * 1.3, 0.9 + ft * 1.3, 1.4 + ft * 2.6);
+        } else {
+          this.dummy.position.set(0, -999, 0);
+          this.dummy.scale.setScalar(0.001);
+        }
+        this.dummy.updateMatrix();
+        this.cannonFlashMesh.setMatrixAt(s.cannonIndex, this.dummy.matrix);
       }
     }
 
@@ -3409,6 +3782,7 @@ export class NapoleonicBattle {
       this.cannonBarrelMesh,
       this.cannonCarriageMesh,
       this.cannonWheelMesh,
+      this.cannonFlashMesh,
     ]) {
       m.instanceMatrix.needsUpdate = true;
     }
@@ -3499,6 +3873,7 @@ export class NapoleonicBattle {
         faction: r.faction,
         type: r.type,
         formation: r.formation,
+        formingSquare: r.formation === 'square' && r.squareReadiness < 0.85,
         shotType: r.shotType,
         entrenched: r.entrenched,
         inCity: r.inCity,
@@ -3511,8 +3886,6 @@ export class NapoleonicBattle {
         inCombat: r.recentCombatTimer > 0,
         morale: Math.round(Math.max(0, r.morale)),
         stamina: Math.round(r.stamina),
-        ammo: r.ammo,
-        maxAmmo: r.maxAmmo,
         aliveCount: r.aliveCount,
         maxCount: r.maxCount,
         selected: r.selected,
@@ -3542,12 +3915,6 @@ export class NapoleonicBattle {
       courierRealism: this.courierRealism,
       reinforcementsArrived: this.reinforcementsArrived,
       battleElapsed: this.battleElapsed,
-      caissons: this.caissons.map((c) => ({
-        faction: c.faction,
-        x: c.pos.x,
-        z: c.pos.z,
-        intact: c.intact,
-      })),
       regiments: list,
     };
   }
