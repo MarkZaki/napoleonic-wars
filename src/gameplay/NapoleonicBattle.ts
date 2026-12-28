@@ -653,6 +653,51 @@ export class NapoleonicBattle {
     }
   }
 
+  private isGrenadier(r: Regiment): boolean {
+    return r.name.toLowerCase().includes('grenadier');
+  }
+
+  private launchGrenadierBridgeVolley(
+    grenadiers: Regiment,
+    b: Bridge,
+    cameraPos: THREE.Vector3
+  ): void {
+    const throwers = grenadiers.soldiers.filter((s) => s.alive).slice(0, 5);
+    for (const th of throwers) {
+      th.attackAnimTimer = 0.52;
+      const start = new THREE.Vector3(th.pos.x, th.pos.y + 1.8, th.pos.z);
+      const aim = new THREE.Vector3(
+        b.x + (Math.random() - 0.5) * 10,
+        b.deckY + 0.5,
+        b.z + (Math.random() - 0.5) * 10
+      );
+      const flightTime = THREE.MathUtils.clamp(start.distanceTo(aim) / 55, 0.45, 1.35);
+      const vx = (aim.x - start.x) / flightTime;
+      const vz = (aim.z - start.z) / flightTime;
+      const vy = (aim.y - start.y + 0.5 * 30 * flightTime * flightTime) / flightTime;
+
+      const mesh = new THREE.Mesh(this.cannonballGeo, this.cannonballMat);
+      mesh.position.copy(start);
+      this.group.add(mesh);
+      this.cannonballs.push({
+        faction: grenadiers.faction,
+        pos: start,
+        vel: new THREE.Vector3(vx, vy, vz),
+        mesh,
+        life: flightTime + 0.25,
+      });
+    }
+    b.riggedTimer = 0.75; // Fast grenadier satchel detonation!
+    b.fuseMarker.visible = true;
+    this.onCallout?.(
+      'GRENADIERS HURLING CHARGES!',
+      new THREE.Vector3(b.x, b.deckY + 5, b.z),
+      '#ff7b3b'
+    );
+    this.sound.playOrderCue(true);
+    this.sound.playMusketVolley(grenadiers.center.distanceTo(cameraPos), 6);
+  }
+
   public tryBlowBridgeAt(worldPt: THREE.Vector3, cameraPos: THREE.Vector3): boolean {
     const b = this.environment.getBridgeAtPoint(worldPt.x, worldPt.z, 24);
     if (!b || !b.intact) {
@@ -661,7 +706,6 @@ export class NapoleonicBattle {
     }
     if (b.riggedTimer > 0) return true;
 
-    // 1. If player has selected Artillery batteries, order them to bombard & destroy the bridge!
     const selectedArt = this.regiments.filter(
       (r) =>
         r.faction === this.playerFaction &&
@@ -671,6 +715,27 @@ export class NapoleonicBattle {
         !r.inReserve &&
         r.type === 'artillery'
     );
+    const selectedGrenadiers = this.regiments.filter(
+      (r) =>
+        r.faction === this.playerFaction &&
+        r.selected &&
+        r.aliveCount > 0 &&
+        !r.routing &&
+        !r.inReserve &&
+        this.isGrenadier(r)
+    );
+    const selectedOtherTroops = this.regiments.filter(
+      (r) =>
+        r.faction === this.playerFaction &&
+        r.selected &&
+        r.aliveCount > 0 &&
+        !r.routing &&
+        !r.inReserve &&
+        r.type !== 'artillery' &&
+        !this.isGrenadier(r)
+    );
+
+    // 1. Selected Artillery immediately shells the bridge from long range (up to 650m — no need to move!)
     if (selectedArt.length > 0 && !this.deploymentPhase) {
       for (const bat of selectedArt) {
         bat.order = 'attack';
@@ -681,7 +746,7 @@ export class NapoleonicBattle {
       }
       this.refreshOrderLines();
       this.onCallout?.(
-        'ARTILLERY TARGETING BRIDGE!',
+        'ARTILLERY BOMBARDING BRIDGE!',
         new THREE.Vector3(b.x, b.deckY + 5, b.z),
         '#ffb84d'
       );
@@ -689,7 +754,57 @@ export class NapoleonicBattle {
       return true;
     }
 
-    // 2. Otherwise require friendly troops physically near the bridge to plant powder charges!
+    // 2. Friendly Grenadiers within throw range (140m) immediately hurl demolition charges!
+    const nearGrenadier = this.regiments.find(
+      (r) =>
+        r.faction === this.playerFaction &&
+        r.aliveCount > 0 &&
+        !r.routing &&
+        !r.inReserve &&
+        this.isGrenadier(r) &&
+        Math.hypot(r.center.x - b.x, r.center.z - b.z) <= (this.deploymentPhase ? 200 : 140)
+    );
+    if (nearGrenadier) {
+      if (this.deploymentPhase) {
+        this.detonateBridge(b, cameraPos);
+        return true;
+      }
+      this.launchGrenadierBridgeVolley(nearGrenadier, b, cameraPos);
+      return true;
+    }
+
+    // 3. Selected Grenadiers farther away march straight into 140m throw range to blow it!
+    if (selectedGrenadiers.length > 0 && !this.deploymentPhase) {
+      selectedGrenadiers.sort(
+        (a, c) =>
+          Math.hypot(a.center.x - b.x, a.center.z - b.z) -
+          Math.hypot(c.center.x - b.x, c.center.z - b.z)
+      );
+      const g = selectedGrenadiers[0];
+      const bankA = this.getBridgeBankPoint(b, -1);
+      const bankB = this.getBridgeBankPoint(b, 1);
+      const dest =
+        Math.hypot(g.center.x - bankA.x, g.center.z - bankA.z) <
+        Math.hypot(g.center.x - bankB.x, g.center.z - bankB.z)
+          ? bankA
+          : bankB;
+      g.order = 'move';
+      g.targetRegimentId = null;
+      g.targetBridgeId = null;
+      g.pendingBridgeBuild = null;
+      g.pendingBridgeBlowId = b.id;
+      g.moveTarget.set(dest.x, this.terrain.getHeightAt(dest.x, dest.z), dest.z);
+      this.refreshOrderLines();
+      this.onCallout?.(
+        'GRENADIERS ADVANCING TO BLOW BRIDGE!',
+        new THREE.Vector3(b.x, b.deckY + 5, b.z),
+        '#ff7b3b'
+      );
+      this.sound.playOrderCue(true);
+      return true;
+    }
+
+    // 4. Any nearby friendly troops (95m) plant powder kegs right away!
     const nearSapper = this.findNearbyFriendlyDemolishers(
       b.x,
       b.z,
@@ -700,7 +815,7 @@ export class NapoleonicBattle {
         this.detonateBridge(b, cameraPos);
         return true;
       }
-      b.riggedTimer = 1.1; // ~2.2 real seconds fuse countdown!
+      b.riggedTimer = 1.1;
       b.fuseMarker.visible = true;
       this.onCallout?.(
         'SAPPERS LIT FUSE! BLOWING BRIDGE...',
@@ -711,33 +826,63 @@ export class NapoleonicBattle {
       return true;
     }
 
+    // 5. Auto-task nearest friendly Artillery batteries within 650m to shell the bridge from afar (no marching needed!)
+    if (!this.deploymentPhase) {
+      const rangedArt = this.regiments
+        .filter(
+          (r) =>
+            r.faction === this.playerFaction &&
+            r.type === 'artillery' &&
+            r.aliveCount > 0 &&
+            !r.routing &&
+            !r.inReserve &&
+            Math.hypot(r.center.x - b.x, r.center.z - b.z) <= 650
+        )
+        .sort(
+          (a, c) =>
+            Math.hypot(a.center.x - b.x, a.center.z - b.z) -
+            Math.hypot(c.center.x - b.x, c.center.z - b.z)
+        );
+      if (rangedArt.length > 0) {
+        const assigned = rangedArt.slice(0, 2);
+        for (const bat of assigned) {
+          bat.order = 'attack';
+          bat.shotType = 'round';
+          bat.targetRegimentId = null;
+          bat.targetBridgeId = b.id;
+          bat.moveTarget.set(b.x, b.deckY, b.z);
+        }
+        this.refreshOrderLines();
+        this.onCallout?.(
+          `${assigned.length} ${assigned.length > 1 ? 'BATTERIES' : 'BATTERY'} SHELLING BRIDGE!`,
+          new THREE.Vector3(b.x, b.deckY + 5, b.z),
+          '#ffb84d'
+        );
+        this.sound.playOrderCue(true);
+        return true;
+      }
+    }
+
     if (this.deploymentPhase) {
-      this.onCallout?.('PLACE TROOPS NEAR BRIDGE TO RIG IT!', worldPt, '#ff9d5c');
+      this.onCallout?.('PLACE GRENADIERS OR TROOPS NEAR BRIDGE!', worldPt, '#ff9d5c');
       return false;
     }
 
-    // 3. If friendly non-artillery troops are selected farther away, send the closest unit to rig the bridge!
-    const selectedTroops = this.regiments.filter(
-      (r) =>
-        r.faction === this.playerFaction &&
-        r.selected &&
-        r.aliveCount > 0 &&
-        !r.routing &&
-        !r.inReserve &&
-        r.type !== 'artillery'
-    );
-    if (selectedTroops.length > 0) {
-      selectedTroops.sort(
+    // 6. Fallback: if other troops are selected and no artillery is in range, send them to rig it!
+    if (selectedOtherTroops.length > 0) {
+      selectedOtherTroops.sort(
         (a, c) =>
           Math.hypot(a.center.x - b.x, a.center.z - b.z) -
           Math.hypot(c.center.x - b.x, c.center.z - b.z)
       );
-      const chosen = selectedTroops[0];
+      const chosen = selectedOtherTroops[0];
       const bankA = this.getBridgeBankPoint(b, -1);
       const bankB = this.getBridgeBankPoint(b, 1);
-      const dA = Math.hypot(chosen.center.x - bankA.x, chosen.center.z - bankA.z);
-      const dB = Math.hypot(chosen.center.x - bankB.x, chosen.center.z - bankB.z);
-      const dest = dA < dB ? bankA : bankB;
+      const dest =
+        Math.hypot(chosen.center.x - bankA.x, chosen.center.z - bankA.z) <
+        Math.hypot(chosen.center.x - bankB.x, chosen.center.z - bankB.z)
+          ? bankA
+          : bankB;
 
       chosen.order = 'move';
       chosen.targetRegimentId = null;
@@ -755,7 +900,7 @@ export class NapoleonicBattle {
       return true;
     }
 
-    this.onCallout?.('NEED TROOPS NEAR BRIDGE (95m) OR ARTILLERY!', worldPt, '#ff6b57');
+    this.onCallout?.('NO ARTILLERY IN RANGE (650m) OR GRENADIERS NEARBY!', worldPt, '#ff6b57');
     return false;
   }
 
@@ -2315,7 +2460,7 @@ export class NapoleonicBattle {
       }
     }
 
-    // Allow right-clicking directly on an intact bridge with selected Artillery to bombard & destroy it!
+    // Allow right-clicking directly on an intact bridge with selected Artillery (or Grenadiers!) to destroy it!
     const clickedBridge = this.environment.getBridgeAtPoint(worldPt.x, worldPt.z, 18);
     if (clickedBridge && clickedBridge.intact) {
       const selArt = selected.filter((r) => r.type === 'artillery');
@@ -2329,11 +2474,40 @@ export class NapoleonicBattle {
         }
         this.refreshOrderLines();
         this.onCallout?.(
-          'ARTILLERY TARGETING BRIDGE!',
+          'ARTILLERY BOMBARDING BRIDGE!',
           new THREE.Vector3(clickedBridge.x, clickedBridge.deckY + 5, clickedBridge.z),
           '#ffb84d'
         );
         this.sound.playOrderCue(true);
+        return;
+      }
+      const selGren = selected.filter((r) => this.isGrenadier(r));
+      if (selGren.length > 0 && selGren.length === selected.length) {
+        const g = selGren[0];
+        if (Math.hypot(g.center.x - clickedBridge.x, g.center.z - clickedBridge.z) <= 140) {
+          this.launchGrenadierBridgeVolley(g, clickedBridge, camera ? camera.position : g.center);
+        } else {
+          const bankA = this.getBridgeBankPoint(clickedBridge, -1);
+          const bankB = this.getBridgeBankPoint(clickedBridge, 1);
+          const dest =
+            Math.hypot(g.center.x - bankA.x, g.center.z - bankA.z) <
+            Math.hypot(g.center.x - bankB.x, g.center.z - bankB.z)
+              ? bankA
+              : bankB;
+          g.order = 'move';
+          g.targetRegimentId = null;
+          g.targetBridgeId = null;
+          g.pendingBridgeBuild = null;
+          g.pendingBridgeBlowId = clickedBridge.id;
+          g.moveTarget.set(dest.x, this.terrain.getHeightAt(dest.x, dest.z), dest.z);
+          this.refreshOrderLines();
+          this.onCallout?.(
+            'GRENADIERS ADVANCING TO BLOW BRIDGE!',
+            new THREE.Vector3(clickedBridge.x, clickedBridge.deckY + 5, clickedBridge.z),
+            '#ff7b3b'
+          );
+          this.sound.playOrderCue(true);
+        }
         return;
       }
     }
@@ -2902,18 +3076,23 @@ export class NapoleonicBattle {
 
       if (r.pendingBridgeBlowId !== null) {
         const b = this.environment.bridges.find((o) => o.id === r.pendingBridgeBlowId);
+        const trigDist = this.isGrenadier(r) ? 140 : 95;
         if (!b || !b.intact) {
           r.pendingBridgeBlowId = null;
-        } else if (Math.hypot(r.center.x - b.x, r.center.z - b.z) <= 95) {
+        } else if (Math.hypot(r.center.x - b.x, r.center.z - b.z) <= trigDist) {
           if (b.riggedTimer <= 0) {
-            b.riggedTimer = 1.1;
-            b.fuseMarker.visible = true;
-            this.onCallout?.(
-              'SAPPERS LIT FUSE! BLOWING BRIDGE...',
-              new THREE.Vector3(b.x, b.deckY + 4, b.z),
-              '#ff6b4a'
-            );
-            this.sound.playOrderCue(true);
+            if (this.isGrenadier(r)) {
+              this.launchGrenadierBridgeVolley(r, b, cameraPos);
+            } else {
+              b.riggedTimer = 1.1;
+              b.fuseMarker.visible = true;
+              this.onCallout?.(
+                'SAPPERS LIT FUSE! BLOWING BRIDGE...',
+                new THREE.Vector3(b.x, b.deckY + 4, b.z),
+                '#ff6b4a'
+              );
+              this.sound.playOrderCue(true);
+            }
           }
           r.pendingBridgeBlowId = null;
           r.order = 'hold';
@@ -2944,8 +3123,9 @@ export class NapoleonicBattle {
       let goalZ = r.center.z;
 
       if (targetBridge && r.type === 'artillery') {
+        // Extended siege range (650m) so rear-ridge cannons can shell bridges from far away without moving!
         const d = Math.hypot(targetBridge.x - r.center.x, targetBridge.z - r.center.z);
-        if (d > r.range * 0.92 && !r.entrenched) {
+        if (d > 640 && !r.entrenched) {
           wantsMove = true;
           goalX = targetBridge.x;
           goalZ = targetBridge.z;
@@ -3184,14 +3364,15 @@ export class NapoleonicBattle {
       r.fireCooldown -= dt;
       if (targetBridge && r.type === 'artillery' && r.fireCooldown <= 0 && !wantsMove) {
         const bDist = Math.hypot(targetBridge.x - r.center.x, targetBridge.z - r.center.z);
-        if (bDist <= r.range * 1.18) {
+        if (bDist <= 660) {
           r.revealedTimer = 6.0;
           this.fireArtilleryAtPoint(
             r,
             new THREE.Vector3(targetBridge.x, targetBridge.deckY, targetBridge.z),
-            cameraPos
+            cameraPos,
+            true
           );
-          r.fireCooldown = 5.0 + Math.random() * 0.8;
+          r.fireCooldown = 4.6 + Math.random() * 0.7;
         }
       } else if (autoEnemy && autoEnemy.aliveCount > 0) {
         const dist = r.center.distanceTo(autoEnemy.center);
@@ -3634,12 +3815,14 @@ export class NapoleonicBattle {
   private fireArtilleryAtPoint(
     battery: Regiment,
     targetPoint: THREE.Vector3,
-    cameraPos: THREE.Vector3
+    cameraPos: THREE.Vector3,
+    siegeBridge = false
   ): void {
     const guns = battery.soldiers.filter((s) => s.alive && s.cannonIndex >= 0);
     if (guns.length === 0) return;
 
     battery.recentCombatTimer = 2.0;
+    const spread = siegeBridge ? 8 : 16;
 
     for (const gun of guns) {
       gun.cannonCycle = Math.random() * 0.025;
@@ -3650,12 +3833,16 @@ export class NapoleonicBattle {
         gun.pos.z + Math.cos(gun.yaw) * 3.8
       );
       const aim = new THREE.Vector3(
-        targetPoint.x + (Math.random() - 0.5) * 14,
+        targetPoint.x + (Math.random() - 0.5) * spread,
         targetPoint.y + 0.5,
-        targetPoint.z + (Math.random() - 0.5) * 14
+        targetPoint.z + (Math.random() - 0.5) * spread
       );
 
-      const flightTime = THREE.MathUtils.clamp(start.distanceTo(aim) / 98, 0.8, 3.2);
+      const flightTime = THREE.MathUtils.clamp(
+        start.distanceTo(aim) / (siegeBridge ? 112 : 98),
+        0.8,
+        siegeBridge ? 5.6 : 3.2
+      );
       const vx = (aim.x - start.x) / flightTime;
       const vz = (aim.z - start.z) / flightTime;
       const vy = (aim.y - start.y + 0.5 * 30 * flightTime * flightTime) / flightTime;

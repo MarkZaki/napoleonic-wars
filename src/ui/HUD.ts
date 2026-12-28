@@ -485,7 +485,7 @@ export class HUD {
       this.toolBannerEl.style.borderColor = '#ff5b4d';
       this.toolBannerEl.style.color = '#ff7d70';
       this.toolBannerEl.textContent =
-        '💥 BLOW BRIDGE · CLICK INTACT BRIDGE (NEARBY/SELECTED TROOPS RIG FUSE, OR SELECTED ARTILLERY SHELLS IT)';
+        '💥 BLOW BRIDGE · CLICK BRIDGE (ARTILLERY SHELLS UP TO 650m · GRENADIERS TOSS CHARGES 140m · SAPPERS 95m)';
     } else {
       this.toolBannerEl.style.display = 'none';
     }
