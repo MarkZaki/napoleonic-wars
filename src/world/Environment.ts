@@ -29,6 +29,9 @@ export interface Bridge {
   length: number;
   width: number;
   deckY: number;
+  bankYA: number; // ground height at -length/2
+  bankYB: number; // ground height at +length/2
+  archRise: number; // smooth parabolic crown rise above bank baseline
   hp: number;
   maxHp: number;
   intact: boolean;
@@ -37,7 +40,7 @@ export interface Bridge {
   riggedTimer: number; // > 0 countdown fuse before detonation
   mesh: THREE.Group;
   ruinsMesh: THREE.Group;
-  fuseMarker: THREE.Mesh;
+  fuseMarker: THREE.Group;
 }
 
 /**
@@ -123,51 +126,164 @@ export class Environment {
 
   // ─── INTERACTIVE BRIDGE CREATION, QUERY & PREVIEW ───
 
+  public getBridgeSurfaceY(b: Bridge, along: number): number {
+    const halfL = b.length * 0.5;
+    const u = THREE.MathUtils.clamp(along / halfL, -1, 1);
+    const baseY = THREE.MathUtils.lerp(b.bankYA, b.bankYB, (u + 1) * 0.5);
+    const arch = (1 - u * u) * b.archRise;
+    return baseY + arch;
+  }
+
   public addStoneBridge(name: string, x: number, z: number, angle: number, spanLength: number): Bridge {
-    const length = Math.max(54, spanLength);
-    const width = 20;
-    const deckY = this.terrain.waterLevel + 3.0;
+    const length = Math.max(72, spanLength);
+    const width = 24;
+    const halfL = length * 0.5;
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+
+    // Sample exact dry riverbank elevations at both ends so bridge approaches sit flush with terrain!
+    const rawYA = this.terrain.getHeightAt(x - sinA * halfL, z - cosA * halfL);
+    const rawYB = this.terrain.getHeightAt(x + sinA * halfL, z + cosA * halfL);
+    const minBankY = this.terrain.waterLevel + 2.2;
+    const bankYA = Math.max(minBankY, rawYA) + 0.15;
+    const bankYB = Math.max(minBankY, rawYB) + 0.15;
+    const archRise = 3.0;
+    const deckY = (bankYA + bankYB) * 0.5 + archRise;
 
     const mesh = new THREE.Group();
     mesh.position.set(x, 0, z);
     mesh.rotation.y = angle;
 
-    // Main cobbled stone bridge deck
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(width, 1.4, length), this.stoneMat);
-    deck.position.y = deckY - 0.7;
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    mesh.add(deck);
+    const cobbleMat = new THREE.MeshStandardMaterial({ color: '#a39c8e', roughness: 0.92, flatShading: true });
+    const curbMat = new THREE.MeshStandardMaterial({ color: '#c4bdb0', roughness: 0.88, flatShading: true });
+    const archShadowMat = new THREE.MeshStandardMaterial({ color: '#47433c', roughness: 0.98, flatShading: true });
+    this.sky.applyHeightFog(cobbleMat);
+    this.sky.applyHeightFog(curbMat);
+    this.sky.applyHeightFog(archShadowMat);
 
-    // Left & right stone parapets
-    for (const sx of [-width * 0.47, width * 0.47]) {
-      const parapet = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.5, length + 2), this.stoneDarkMat);
-      parapet.position.set(sx, deckY + 0.65, 0);
-      parapet.castShadow = true;
-      mesh.add(parapet);
+    const evalY = (along: number) => {
+      const u = THREE.MathUtils.clamp(along / halfL, -1, 1);
+      return THREE.MathUtils.lerp(bankYA, bankYB, (u + 1) * 0.5) + (1 - u * u) * archRise;
+    };
+
+    // 10 Segmented Arched Cobblestone Deck + Curbs + Parapet Walls following exact parabolic crown!
+    const segs = 10;
+    const segLen = length / segs;
+    for (let i = 0; i < segs; i++) {
+      const z0 = -halfL + i * segLen;
+      const z1 = z0 + segLen;
+      const zm = (z0 + z1) * 0.5;
+      const y0 = evalY(z0);
+      const y1 = evalY(z1);
+      const ym = (y0 + y1) * 0.5;
+      const slopeAngle = Math.atan2(y1 - y0, segLen);
+      const trueSegLen = Math.hypot(segLen, y1 - y0) + 0.35;
+
+      // Arched masonry roadbed
+      const deckSeg = new THREE.Mesh(new THREE.BoxGeometry(width, 1.35, trueSegLen), cobbleMat);
+      deckSeg.position.set(0, ym - 0.68, zm);
+      deckSeg.rotation.x = -slopeAngle;
+      deckSeg.castShadow = true;
+      deckSeg.receiveShadow = true;
+      mesh.add(deckSeg);
+
+      // Subtle stone spandrel apron hanging beneath roadway sides
+      const spandrel = new THREE.Mesh(
+        new THREE.BoxGeometry(width - 0.8, 2.2, trueSegLen),
+        this.stoneMat
+      );
+      spandrel.position.set(0, ym - 2.1, zm);
+      spandrel.rotation.x = -slopeAngle;
+      mesh.add(spandrel);
+
+      // Left & right raised stone curbs + low stone balustrade walls with light coping caps
+      for (const side of [-1, 1]) {
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.4, trueSegLen), curbMat);
+        curb.position.set(side * (width * 0.5 - 1.4), ym + 0.18, zm);
+        curb.rotation.x = -slopeAngle;
+        mesh.add(curb);
+
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.55, trueSegLen), this.stoneMat);
+        wall.position.set(side * (width * 0.5 - 0.55), ym + 0.78, zm);
+        wall.rotation.x = -slopeAngle;
+        wall.castShadow = true;
+        mesh.add(wall);
+
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.32, trueSegLen + 0.05), curbMat);
+        cap.position.set(side * (width * 0.5 - 0.55), ym + 1.65, zm);
+        cap.rotation.x = -slopeAngle;
+        mesh.add(cap);
+      }
     }
 
-    // 4 Heavy masonry piers planted deep into the riverbed
-    for (const pz of [-0.36, -0.12, 0.12, 0.36]) {
-      const pier = new THREE.Mesh(new THREE.BoxGeometry(width + 1.2, 12, 4.2), this.stoneDarkMat);
-      pier.position.set(0, deckY - 6.5, pz * length);
+    // Carved stone parapet pilasters every ~10m + corner approach bollards
+    for (let i = 0; i <= segs; i++) {
+      const zp = -halfL + i * segLen;
+      const yp = evalY(zp);
+      const isEnd = i === 0 || i === segs;
+      for (const side of [-1, 1]) {
+        const pillar = new THREE.Mesh(
+          new THREE.BoxGeometry(isEnd ? 2.1 : 1.55, isEnd ? 2.6 : 1.95, isEnd ? 2.1 : 1.55),
+          curbMat
+        );
+        pillar.position.set(side * (width * 0.5 - 0.5), yp + (isEnd ? 1.1 : 0.95), zp);
+        pillar.castShadow = true;
+        mesh.add(pillar);
+      }
+    }
+
+    // 3 Heavy Cut-Stone River Piers with Pointed Upstream/Downstream Cutwaters + Arch Vaults!
+    const cutwaterGeo = new THREE.CylinderGeometry(0.1, 2.9, 12.5, 3);
+    for (const pierFrac of [-0.26, 0, 0.26]) {
+      const zp = pierFrac * length;
+      const yp = evalY(zp);
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(width + 1.4, 13, 4.4), this.stoneDarkMat);
+      pier.position.set(0, yp - 7.8, zp);
       pier.castShadow = true;
       mesh.add(pier);
+
+      // Pointed stone cutwater prows jutting upstream & downstream from each pier
+      for (const side of [-1, 1]) {
+        const nose = new THREE.Mesh(cutwaterGeo, this.stoneMat);
+        nose.position.set(side * (width * 0.5 + 1.4), yp - 8.0, zp);
+        nose.rotation.y = side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+        nose.scale.set(0.95, 1, 1.35);
+        nose.castShadow = true;
+        mesh.add(nose);
+      }
     }
 
-    // Gentle stone approach ramps on both banks
+    // Recessed stone arch rings visible along both sides of the bridge between piers
+    for (const archFrac of [-0.38, -0.13, 0.13, 0.38]) {
+      const za = archFrac * length;
+      const ya = evalY(za);
+      const archVault = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.8, 3.8, width - 0.5, 8, 1, false, 0, Math.PI),
+        archShadowMat
+      );
+      archVault.rotation.z = Math.PI * 0.5;
+      archVault.position.set(0, ya - 4.5, za);
+      archVault.scale.set(1, 1, 1.35);
+      mesh.add(archVault);
+    }
+
+    // Flared stone abutment wing-walls anchoring both bridgeheads solidly into the banks
     for (const endSign of [-1, 1]) {
-      const ramp = new THREE.Mesh(new THREE.BoxGeometry(width, 1.2, 12), this.stoneMat);
-      ramp.position.set(0, deckY - 1.4, endSign * (length * 0.5 + 4.8));
-      ramp.rotation.x = endSign * 0.16;
-      ramp.receiveShadow = true;
-      mesh.add(ramp);
+      const ze = endSign * halfL;
+      const ye = evalY(ze);
+      for (const side of [-1, 1]) {
+        const wing = new THREE.Mesh(new THREE.BoxGeometry(1.5, 4.5, 10), this.stoneDarkMat);
+        wing.position.set(side * (width * 0.5 + 1.8), ye - 1.2, ze + endSign * 4.2);
+        wing.rotation.y = -side * endSign * 0.42;
+        wing.castShadow = true;
+        mesh.add(wing);
+      }
     }
 
     const ruinsMesh = this.buildBridgeRuinsGroup(x, z, angle, length, width, deckY, false);
     ruinsMesh.visible = false;
 
-    const fuseMarker = this.createFuseMarker(x, deckY + 1.4, z, width * 0.62);
+    const fuseMarker = this.createFuseMarker(x, deckY + 0.15, z, width * 0.48);
 
     this.group.add(mesh, ruinsMesh, fuseMarker);
 
@@ -180,6 +296,9 @@ export class Environment {
       length,
       width,
       deckY,
+      bankYA,
+      bankYB,
+      archRise,
       hp: 180,
       maxHp: 180,
       intact: true,
@@ -201,39 +320,133 @@ export class Environment {
     spanLength: number,
     instant = false
   ): Bridge {
-    const length = Math.max(54, spanLength);
-    const width = 18;
-    const deckY = this.terrain.waterLevel + 2.15;
+    const length = Math.max(70, spanLength);
+    const width = 20;
+    const halfL = length * 0.5;
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+
+    const rawYA = this.terrain.getHeightAt(x - sinA * halfL, z - cosA * halfL);
+    const rawYB = this.terrain.getHeightAt(x + sinA * halfL, z + cosA * halfL);
+    const minBankY = this.terrain.waterLevel + 1.9;
+    const bankYA = Math.max(minBankY, rawYA) + 0.1;
+    const bankYB = Math.max(minBankY, rawYB) + 0.1;
+    const archRise = 0.85;
+    const deckY = (bankYA + bankYB) * 0.5 + archRise;
 
     const mesh = new THREE.Group();
     mesh.position.set(x, 0, z);
     mesh.rotation.y = angle;
 
-    // 6 Anchored wooden riverboat pontoons floating across the channel!
-    const boatCount = 6;
+    const plankLightMat = new THREE.MeshStandardMaterial({ color: '#a87f4f', roughness: 0.88, flatShading: true });
+    const hullInnerMat = new THREE.MeshStandardMaterial({ color: '#3b2818', roughness: 0.96, flatShading: true });
+    const ropeMat = new THREE.MeshStandardMaterial({ color: '#cbb88e', roughness: 0.92, flatShading: true });
+    this.sky.applyHeightFog(plankLightMat);
+    this.sky.applyHeightFog(hullInnerMat);
+    this.sky.applyHeightFog(ropeMat);
+
+    const evalY = (along: number) => {
+      const u = THREE.MathUtils.clamp(along / halfL, -1, 1);
+      return THREE.MathUtils.lerp(bankYA, bankYB, (u + 1) * 0.5) + (1 - u * u) * archRise;
+    };
+
+    // 7 Authentic Napoleonic Wooden Pontoon Boats floating across the river with pointed prows & sterns!
+    const boatCount = 7;
+    const prowGeo = new THREE.ConeGeometry(2.15, 4.2, 4);
     for (let i = 0; i < boatCount; i++) {
-      const u = (i / (boatCount - 1) - 0.5) * (length * 0.78);
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(width + 4.2, 1.8, 3.6), this.woodDarkMat);
-      hull.position.set(0, this.terrain.waterLevel + 0.15, u);
+      const zb = (i / (boatCount - 1) - 0.5) * (length * 0.66);
+      const boatY = this.terrain.waterLevel + 0.35;
+
+      // Main floating hull beam extending beyond bridge deck width
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(width + 6.5, 1.7, 3.2), this.woodDarkMat);
+      hull.position.set(0, boatY, zb);
       hull.castShadow = true;
       mesh.add(hull);
+
+      // Dark recessed open boat interior
+      const inner = new THREE.Mesh(new THREE.BoxGeometry(width + 5.2, 0.35, 2.2), hullInnerMat);
+      inner.position.set(0, boatY + 0.72, zb);
+      mesh.add(inner);
+
+      // Pointed upstream & downstream boat prows jutting out into the current!
+      for (const side of [-1, 1]) {
+        const prow = new THREE.Mesh(prowGeo, this.woodDarkMat);
+        prow.position.set(side * (width * 0.5 + 5.2), boatY, zb);
+        prow.rotation.z = side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+        prow.rotation.x = Math.PI * 0.25;
+        prow.castShadow = true;
+        mesh.add(prow);
+      }
+
+      // Timber trestle saddles connecting floating boat up to bridge stringers
+      const deckHere = evalY(zb);
+      const strutH = Math.max(0.6, deckHere - boatY - 0.5);
+      for (const sx of [-width * 0.35, 0, width * 0.35]) {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.9, strutH, 1.2), this.woodMat);
+        strut.position.set(sx, boatY + strutH * 0.5 + 0.4, zb);
+        mesh.add(strut);
+      }
     }
 
-    // Timber plank roadway deck
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(width, 0.7, length + 4), this.woodMat);
-    deck.position.y = deckY - 0.35;
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    mesh.add(deck);
+    // 26 Individual Cross-Plank Timber Roadway Boards + Twin Cannon Wheel-Runner Tracks!
+    const planks = 26;
+    const plankStep = length / planks;
+    for (let i = 0; i < planks; i++) {
+      const zp = -halfL + (i + 0.5) * plankStep;
+      const yp = evalY(zp);
+      const slope = Math.atan2(evalY(zp + 1.5) - evalY(zp - 1.5), 3.0);
+      const plank = new THREE.Mesh(
+        new THREE.BoxGeometry(width, 0.48, plankStep * 0.86),
+        i % 2 === 0 ? this.woodMat : plankLightMat
+      );
+      plank.position.set(0, yp - 0.24, zp);
+      plank.rotation.x = -slope;
+      plank.castShadow = true;
+      plank.receiveShadow = true;
+      mesh.add(plank);
+    }
 
-    // Wooden railing posts & side beams
-    for (const sx of [-width * 0.48, width * 0.48]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, length + 4), this.woodDarkMat);
-      rail.position.set(sx, deckY + 1.05, 0);
-      mesh.add(rail);
-      for (let p = -3; p <= 3; p++) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.5, 0.42), this.woodDarkMat);
-        post.position.set(sx, deckY + 0.55, p * (length * 0.14));
+    // Longitudinal timber stringers & cannon wheel tracks + lashed side rope handrails
+    const railSegs = 8;
+    const railStep = length / railSegs;
+    for (let i = 0; i < railSegs; i++) {
+      const z0 = -halfL + i * railStep;
+      const z1 = z0 + railStep;
+      const zm = (z0 + z1) * 0.5;
+      const y0 = evalY(z0);
+      const y1 = evalY(z1);
+      const ym = (y0 + y1) * 0.5;
+      const slope = Math.atan2(y1 - y0, railStep);
+      const segLen = Math.hypot(railStep, y1 - y0) + 0.15;
+
+      for (const trackX of [-3.6, 3.6]) {
+        const runner = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.14, segLen), this.woodDarkMat);
+        runner.position.set(trackX, ym + 0.05, zm);
+        runner.rotation.x = -slope;
+        mesh.add(runner);
+      }
+
+      for (const side of [-1, 1]) {
+        const curbBeam = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.55, segLen), this.woodDarkMat);
+        curbBeam.position.set(side * (width * 0.48), ym + 0.22, zm);
+        curbBeam.rotation.x = -slope;
+        mesh.add(curbBeam);
+
+        const rope = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, segLen), ropeMat);
+        rope.position.set(side * (width * 0.48), ym + 1.32, zm);
+        rope.rotation.x = -slope;
+        mesh.add(rope);
+      }
+    }
+
+    // Vertical lashed timber handrail posts on both sides
+    for (let i = 0; i <= railSegs; i++) {
+      const zp = -halfL + i * railStep;
+      const yp = evalY(zp);
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.75, 0.45), this.woodDarkMat);
+        post.position.set(side * (width * 0.48), yp + 0.85, zp);
+        post.castShadow = true;
         mesh.add(post);
       }
     }
@@ -241,7 +454,7 @@ export class Environment {
     const ruinsMesh = this.buildBridgeRuinsGroup(x, z, angle, length, width, deckY, true);
     ruinsMesh.visible = false;
 
-    const fuseMarker = this.createFuseMarker(x, deckY + 1.2, z, width * 0.6);
+    const fuseMarker = this.createFuseMarker(x, deckY + 0.15, z, width * 0.45);
 
     const startProg = instant ? 1 : 0.08;
     mesh.scale.set(1, 0.3 + startProg * 0.7, startProg);
@@ -257,6 +470,9 @@ export class Environment {
       length,
       width,
       deckY,
+      bankYA,
+      bankYB,
+      archRise,
       hp: 95,
       maxHp: 95,
       intact: true,
@@ -286,25 +502,25 @@ export class Environment {
 
     const mat = isPontoon ? this.woodDarkMat : this.rubbleMat;
 
-    // Jagged broken bridge stumps at both riverbanks
+    // Jagged broken bridge stumps sloping down into the river at both banks
     for (const endSign of [-1, 1]) {
-      const stump = new THREE.Mesh(new THREE.BoxGeometry(width * 0.92, 1.4, length * 0.22), mat);
-      stump.position.set(0, deckY - 1.1, endSign * (length * 0.4));
-      stump.rotation.x = -endSign * 0.24;
+      const stump = new THREE.Mesh(new THREE.BoxGeometry(width * 0.92, 1.4, length * 0.2), mat);
+      stump.position.set(0, deckY - 2.0, endSign * (length * 0.42));
+      stump.rotation.x = -endSign * 0.28;
       stump.castShadow = true;
       grp.add(stump);
     }
 
-    // Splintered debris / shattered piers jutting out of the river
-    for (let i = 0; i < 7; i++) {
+    // Splintered debris / shattered piers jutting out of the water
+    for (let i = 0; i < 9; i++) {
       const deb = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(1.6 + (i % 3) * 0.65, 0),
+        new THREE.DodecahedronGeometry(1.7 + (i % 3) * 0.7, 0),
         i % 2 === 0 ? mat : this.stoneDarkMat
       );
       deb.position.set(
         ((i % 3) - 1) * (width * 0.28),
         this.terrain.waterLevel + 0.25,
-        (i / 6 - 0.5) * (length * 0.72)
+        (i / 8 - 0.5) * (length * 0.74)
       );
       deb.rotation.set(i * 0.8, i * 1.1, i * 0.5);
       deb.scale.set(1.2, 0.7, 1.4);
@@ -313,21 +529,41 @@ export class Environment {
     return grp;
   }
 
-  private createFuseMarker(x: number, y: number, z: number, radius: number): THREE.Mesh {
+  private createFuseMarker(x: number, y: number, z: number, radius: number): THREE.Group {
+    const grp = new THREE.Group();
+    grp.position.set(x, y, z);
+
+    // 3 Strapped black-powder kegs placed on the bridge deck!
+    const kegGeo = new THREE.CylinderGeometry(0.55, 0.55, 1.35, 8);
+    const kegMat = new THREE.MeshStandardMaterial({ color: '#3b2518', roughness: 0.9, flatShading: true });
+    for (const [kx, kz] of [
+      [-0.65, -0.4],
+      [0.65, -0.4],
+      [0, 0.6],
+    ]) {
+      const keg = new THREE.Mesh(kegGeo, kegMat);
+      keg.position.set(kx, 0.68, kz);
+      keg.castShadow = true;
+      grp.add(keg);
+    }
+
+    // Subtle tactical ring on deck (visible when demolition mode or fuse is burning)
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(radius - 1.6, radius, 28),
+      new THREE.RingGeometry(radius - 0.9, radius, 28),
       new THREE.MeshBasicMaterial({
-        color: '#ff4438',
+        color: '#ff4b3a',
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.75,
         depthWrite: false,
       })
     );
     ring.rotation.x = -Math.PI * 0.5;
-    ring.position.set(x, y, z);
-    ring.visible = false;
-    return ring;
+    ring.position.y = 0.2;
+    grp.add(ring);
+
+    grp.visible = false;
+    return grp;
   }
 
   public updateBridgePreview(
@@ -339,18 +575,18 @@ export class Environment {
       return;
     }
     this.bridgePreviewMesh.visible = true;
-    this.bridgePreviewMesh.position.set(snap.x, this.terrain.waterLevel + 2.2, snap.z);
+    this.bridgePreviewMesh.position.set(snap.x, this.terrain.waterLevel + 3.2, snap.z);
     this.bridgePreviewMesh.rotation.set(0, snap.angle, 0);
-    this.bridgePreviewMesh.scale.set(1, 1, Math.max(54, snap.spanLength));
+    this.bridgePreviewMesh.scale.set(1, 1, Math.max(70, snap.spanLength));
     (this.bridgePreviewMesh.material as THREE.MeshBasicMaterial).color.set(
       valid ? '#5ef2a8' : '#ff5447'
     );
   }
 
   /**
-   * Returns the intact, finished bridge supporting point (x, z), or null if not on a bridge.
+   * Returns the intact, finished bridge & exact arched surface elevation at (x, z), or null if off-bridge.
    */
-  public getBridgeDeckAt(x: number, z: number): Bridge | null {
+  public getBridgeDeckAt(x: number, z: number): { bridge: Bridge; surfaceY: number } | null {
     for (let i = 0; i < this.bridges.length; i++) {
       const b = this.bridges[i];
       if (!b.intact || b.buildProgress < 0.95) continue;
@@ -360,8 +596,8 @@ export class Environment {
       const sinA = Math.sin(b.angle);
       const along = dx * sinA + dz * cosA;
       const across = dx * cosA - dz * sinA;
-      if (Math.abs(along) <= b.length * 0.58 && Math.abs(across) <= b.width * 0.56) {
-        return b;
+      if (Math.abs(along) <= b.length * 0.56 && Math.abs(across) <= b.width * 0.56) {
+        return { bridge: b, surfaceY: this.getBridgeSurfaceY(b, along) };
       }
     }
     return null;

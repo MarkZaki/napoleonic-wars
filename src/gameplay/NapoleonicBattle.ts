@@ -93,6 +93,9 @@ export interface Regiment {
   order: RegimentOrder;
   moveTarget: THREE.Vector3;
   targetRegimentId: number | null;
+  targetBridgeId: number | null;
+  pendingBridgeBuild: { x: number; z: number; angle: number; spanLength: number } | null;
+  pendingBridgeBlowId: number | null;
   selected: boolean;
   aliveCount: number;
   maxCount: number;
@@ -437,8 +440,16 @@ export class NapoleonicBattle {
 
   private getWalkableY(x: number, z: number): number {
     const ty = this.terrain.getHeightAt(x, z);
-    const bridge = this.environment.getBridgeDeckAt(x, z);
-    return bridge ? Math.max(ty, bridge.deckY) : ty;
+    const hit = this.environment.getBridgeDeckAt(x, z);
+    return hit ? Math.max(ty, hit.surfaceY) : ty;
+  }
+
+  private getBridgeBankPoint(b: Bridge, sideSign: 1 | -1): { x: number; z: number } {
+    const halfSpan = b.length * 0.56;
+    return {
+      x: b.x + Math.sin(b.angle) * halfSpan * sideSign,
+      z: b.z + Math.cos(b.angle) * halfSpan * sideSign,
+    };
   }
 
   private ensureDrySpawn(x: number, z: number): { x: number; z: number } {
@@ -462,7 +473,7 @@ export class NapoleonicBattle {
     return { x, z };
   }
 
-  // ─── INTERACTIVE PONTOON BRIDGE BUILDING & DEMOLITION ───
+  // ─── INTERACTIVE PONTOON BRIDGE BUILDING & DEMOLITION (REQUIRES TROOPS OR ARTILLERY!) ───
 
   public previewPontoonBridgeAt(worldPt: THREE.Vector3 | null): boolean {
     if (!worldPt) {
@@ -475,7 +486,7 @@ export class NapoleonicBattle {
       return false;
     }
     const overlap = this.environment.bridges.some(
-      (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 46
+      (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 48
     );
     const valid = snap.dist <= 65 && !overlap;
     this.environment.updateBridgePreview(snap, valid);
@@ -486,6 +497,50 @@ export class NapoleonicBattle {
     this.environment.updateBridgePreview(null, false);
   }
 
+  private findNearbyFriendlyBuilders(x: number, z: number, maxDist: number): Regiment | null {
+    let best: Regiment | null = null;
+    let bestD = maxDist;
+    for (const r of this.regiments) {
+      if (
+        r.faction !== this.playerFaction ||
+        r.aliveCount === 0 ||
+        r.routing ||
+        r.inReserve ||
+        (r.type !== 'infantry' && r.type !== 'general')
+      ) {
+        continue;
+      }
+      const d = Math.hypot(r.center.x - x, r.center.z - z);
+      if (d <= bestD) {
+        bestD = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  private findNearbyFriendlyDemolishers(x: number, z: number, maxDist: number): Regiment | null {
+    let best: Regiment | null = null;
+    let bestD = maxDist;
+    for (const r of this.regiments) {
+      if (
+        r.faction !== this.playerFaction ||
+        r.aliveCount === 0 ||
+        r.routing ||
+        r.inReserve ||
+        r.type === 'artillery'
+      ) {
+        continue;
+      }
+      const d = Math.hypot(r.center.x - x, r.center.z - z);
+      if (d <= bestD) {
+        bestD = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
   public tryBuildPontoonBridgeAt(worldPt: THREE.Vector3): boolean {
     const snap = this.terrain.getNearestRiverCrossing(worldPt.x, worldPt.z);
     if (!snap || snap.dist > 65) {
@@ -493,24 +548,95 @@ export class NapoleonicBattle {
       return false;
     }
     const overlap = this.environment.bridges.some(
-      (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 46
+      (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 48
     );
     if (overlap) {
       this.onCallout?.('TOO CLOSE TO EXISTING BRIDGE!', worldPt, '#ff9d5c');
       return false;
     }
 
-    const b = this.environment.createPontoonBridge(
+    // Must have friendly Infantry/General near the riverbank (or selected to march there!)
+    const nearBuilder = this.findNearbyFriendlyBuilders(
       snap.x,
       snap.z,
-      snap.angle,
-      snap.spanLength,
-      this.deploymentPhase
+      this.deploymentPhase ? 180 : 115
     );
+
+    if (nearBuilder) {
+      const b = this.environment.createPontoonBridge(
+        snap.x,
+        snap.z,
+        snap.angle,
+        snap.spanLength,
+        this.deploymentPhase
+      );
+      this.environment.updateBridgePreview(null, false);
+      this.onCallout?.(
+        this.deploymentPhase ? 'PONTOON BRIDGE BUILT!' : 'SAPPERS BUILDING PONTOON BRIDGE...',
+        new THREE.Vector3(b.x, b.deckY + 3, b.z),
+        '#7ef5e8'
+      );
+      this.sound.playOrderCue(false);
+      return true;
+    }
+
+    if (this.deploymentPhase) {
+      this.onCallout?.('PLACE INFANTRY NEAR RIVER TO BUILD!', worldPt, '#ff9d5c');
+      return false;
+    }
+
+    // Order the closest selected friendly Infantry/General brigade to march to the near bank and build it!
+    const selectedBuilders = this.regiments.filter(
+      (r) =>
+        r.faction === this.playerFaction &&
+        r.selected &&
+        r.aliveCount > 0 &&
+        !r.routing &&
+        !r.inReserve &&
+        (r.type === 'infantry' || r.type === 'general')
+    );
+
+    if (selectedBuilders.length === 0) {
+      this.onCallout?.('NEED INFANTRY NEAR RIVER (OR SELECT INFANTRY)!', worldPt, '#ff9d5c');
+      return false;
+    }
+
+    selectedBuilders.sort(
+      (a, b) =>
+        Math.hypot(a.center.x - snap.x, a.center.z - snap.z) -
+        Math.hypot(b.center.x - snap.x, b.center.z - snap.z)
+    );
+    const chosen = selectedBuilders[0];
+    // Pick the bank on the same side as the chosen brigade
+    const halfS = Math.max(70, snap.spanLength) * 0.58;
+    const bankA = {
+      x: snap.x - Math.sin(snap.angle) * halfS,
+      z: snap.z - Math.cos(snap.angle) * halfS,
+    };
+    const bankB = {
+      x: snap.x + Math.sin(snap.angle) * halfS,
+      z: snap.z + Math.cos(snap.angle) * halfS,
+    };
+    const dA = Math.hypot(chosen.center.x - bankA.x, chosen.center.z - bankA.z);
+    const dB = Math.hypot(chosen.center.x - bankB.x, chosen.center.z - bankB.z);
+    const dest = dA < dB ? bankA : bankB;
+
+    chosen.order = 'move';
+    chosen.targetRegimentId = null;
+    chosen.targetBridgeId = null;
+    chosen.pendingBridgeBlowId = null;
+    chosen.pendingBridgeBuild = {
+      x: snap.x,
+      z: snap.z,
+      angle: snap.angle,
+      spanLength: snap.spanLength,
+    };
+    chosen.moveTarget.set(dest.x, this.terrain.getHeightAt(dest.x, dest.z), dest.z);
     this.environment.updateBridgePreview(null, false);
+    this.refreshOrderLines();
     this.onCallout?.(
-      this.deploymentPhase ? 'PONTOON BRIDGE BUILT!' : 'BUILDING PONTOON BRIDGE...',
-      new THREE.Vector3(b.x, b.deckY + 3, b.z),
+      `${chosen.name.toUpperCase()} MARCHING TO BUILD BRIDGE!`,
+      new THREE.Vector3(snap.x, this.terrain.waterLevel + 6, snap.z),
       '#7ef5e8'
     );
     this.sound.playOrderCue(false);
@@ -528,27 +654,109 @@ export class NapoleonicBattle {
   }
 
   public tryBlowBridgeAt(worldPt: THREE.Vector3, cameraPos: THREE.Vector3): boolean {
-    const b = this.environment.getBridgeAtPoint(worldPt.x, worldPt.z, 22);
+    const b = this.environment.getBridgeAtPoint(worldPt.x, worldPt.z, 24);
     if (!b || !b.intact) {
       this.onCallout?.('CLICK AN INTACT BRIDGE!', worldPt, '#ff9d5c');
       return false;
     }
     if (b.riggedTimer > 0) return true;
 
-    if (this.deploymentPhase) {
-      this.detonateBridge(b, cameraPos);
+    // 1. If player has selected Artillery batteries, order them to bombard & destroy the bridge!
+    const selectedArt = this.regiments.filter(
+      (r) =>
+        r.faction === this.playerFaction &&
+        r.selected &&
+        r.aliveCount > 0 &&
+        !r.routing &&
+        !r.inReserve &&
+        r.type === 'artillery'
+    );
+    if (selectedArt.length > 0 && !this.deploymentPhase) {
+      for (const bat of selectedArt) {
+        bat.order = 'attack';
+        bat.shotType = 'round';
+        bat.targetRegimentId = null;
+        bat.targetBridgeId = b.id;
+        bat.moveTarget.set(b.x, b.deckY, b.z);
+      }
+      this.refreshOrderLines();
+      this.onCallout?.(
+        'ARTILLERY TARGETING BRIDGE!',
+        new THREE.Vector3(b.x, b.deckY + 5, b.z),
+        '#ffb84d'
+      );
+      this.sound.playOrderCue(true);
       return true;
     }
 
-    b.riggedTimer = 1.1; // ~2.2 real seconds fuse countdown!
-    b.fuseMarker.visible = true;
-    this.onCallout?.(
-      'FUSE LIT! BLOWING BRIDGE...',
-      new THREE.Vector3(b.x, b.deckY + 4, b.z),
-      '#ff6b4a'
+    // 2. Otherwise require friendly troops physically near the bridge to plant powder charges!
+    const nearSapper = this.findNearbyFriendlyDemolishers(
+      b.x,
+      b.z,
+      this.deploymentPhase ? 160 : 95
     );
-    this.sound.playOrderCue(true);
-    return true;
+    if (nearSapper) {
+      if (this.deploymentPhase) {
+        this.detonateBridge(b, cameraPos);
+        return true;
+      }
+      b.riggedTimer = 1.1; // ~2.2 real seconds fuse countdown!
+      b.fuseMarker.visible = true;
+      this.onCallout?.(
+        'SAPPERS LIT FUSE! BLOWING BRIDGE...',
+        new THREE.Vector3(b.x, b.deckY + 4, b.z),
+        '#ff6b4a'
+      );
+      this.sound.playOrderCue(true);
+      return true;
+    }
+
+    if (this.deploymentPhase) {
+      this.onCallout?.('PLACE TROOPS NEAR BRIDGE TO RIG IT!', worldPt, '#ff9d5c');
+      return false;
+    }
+
+    // 3. If friendly non-artillery troops are selected farther away, send the closest unit to rig the bridge!
+    const selectedTroops = this.regiments.filter(
+      (r) =>
+        r.faction === this.playerFaction &&
+        r.selected &&
+        r.aliveCount > 0 &&
+        !r.routing &&
+        !r.inReserve &&
+        r.type !== 'artillery'
+    );
+    if (selectedTroops.length > 0) {
+      selectedTroops.sort(
+        (a, c) =>
+          Math.hypot(a.center.x - b.x, a.center.z - b.z) -
+          Math.hypot(c.center.x - b.x, c.center.z - b.z)
+      );
+      const chosen = selectedTroops[0];
+      const bankA = this.getBridgeBankPoint(b, -1);
+      const bankB = this.getBridgeBankPoint(b, 1);
+      const dA = Math.hypot(chosen.center.x - bankA.x, chosen.center.z - bankA.z);
+      const dB = Math.hypot(chosen.center.x - bankB.x, chosen.center.z - bankB.z);
+      const dest = dA < dB ? bankA : bankB;
+
+      chosen.order = 'move';
+      chosen.targetRegimentId = null;
+      chosen.targetBridgeId = null;
+      chosen.pendingBridgeBuild = null;
+      chosen.pendingBridgeBlowId = b.id;
+      chosen.moveTarget.set(dest.x, this.terrain.getHeightAt(dest.x, dest.z), dest.z);
+      this.refreshOrderLines();
+      this.onCallout?.(
+        'TROOPS MARCHING TO RIG BRIDGE!',
+        new THREE.Vector3(b.x, b.deckY + 5, b.z),
+        '#ff8855'
+      );
+      this.sound.playOrderCue(true);
+      return true;
+    }
+
+    this.onCallout?.('NEED TROOPS NEAR BRIDGE (95m) OR ARTILLERY!', worldPt, '#ff6b57');
+    return false;
   }
 
   private detonateBridge(b: Bridge, cameraPos: THREE.Vector3): void {
@@ -620,37 +828,48 @@ export class NapoleonicBattle {
       if (!b.intact) continue;
 
       if (b.buildProgress < 1) {
-        b.buildProgress = Math.min(1, b.buildProgress + dt / 2.4);
-        b.mesh.scale.set(1, 0.3 + b.buildProgress * 0.7, Math.max(0.08, b.buildProgress));
-        if (Math.random() < dt * 2.5) {
-          this.spawnSmoke(
-            new THREE.Vector3(
-              b.x + (Math.random() - 0.5) * 14,
-              this.terrain.waterLevel + 1.2,
-              b.z + (Math.random() - 0.5) * 14
-            ),
-            2.4,
-            1.4,
-            '#cfe2ec'
-          );
-        }
-        if (b.buildProgress >= 1) {
-          b.mesh.scale.set(1, 1, 1);
-          this.onCallout?.(
-            'PONTOON BRIDGE COMPLETE!',
-            new THREE.Vector3(b.x, b.deckY + 4, b.z),
-            '#5ef2a8'
-          );
-          this.sound.playOrderCue(false);
+        // Pontoon bridge construction ONLY advances while living infantry/general sappers are nearby!
+        const hasWorkers = this.regiments.some(
+          (r) =>
+            r.aliveCount > 0 &&
+            !r.routing &&
+            !r.inReserve &&
+            (r.type === 'infantry' || r.type === 'general') &&
+            Math.hypot(r.center.x - b.x, r.center.z - b.z) <= 145
+        );
+        if (hasWorkers) {
+          b.buildProgress = Math.min(1, b.buildProgress + dt / 2.6);
+          b.mesh.scale.set(1, 0.3 + b.buildProgress * 0.7, Math.max(0.08, b.buildProgress));
+          if (Math.random() < dt * 2.5) {
+            this.spawnSmoke(
+              new THREE.Vector3(
+                b.x + (Math.random() - 0.5) * 14,
+                this.terrain.waterLevel + 1.2,
+                b.z + (Math.random() - 0.5) * 14
+              ),
+              2.4,
+              1.4,
+              '#cfe2ec'
+            );
+          }
+          if (b.buildProgress >= 1) {
+            b.mesh.scale.set(1, 1, 1);
+            this.onCallout?.(
+              'PONTOON BRIDGE COMPLETE!',
+              new THREE.Vector3(b.x, b.deckY + 4, b.z),
+              '#5ef2a8'
+            );
+            this.sound.playOrderCue(false);
+          }
         }
       }
 
       if (b.riggedTimer > 0) {
         b.riggedTimer -= dt;
-        const s = 1 + Math.sin(tPulse) * 0.16;
-        b.fuseMarker.scale.set(s, s, 1);
-        if (Math.random() < dt * 6) {
-          this.spawnSmoke(new THREE.Vector3(b.x, b.deckY + 1.4, b.z), 2.2, 0.8, '#ffbe55');
+        const s = 1 + Math.sin(tPulse) * 0.14;
+        b.fuseMarker.scale.set(s, 1, s);
+        if (Math.random() < dt * 7) {
+          this.spawnSmoke(new THREE.Vector3(b.x, b.deckY + 1.4, b.z), 1.6, 0.7, '#ffbe55');
         }
         if (b.riggedTimer <= 0) {
           this.detonateBridge(b, cameraPos);
@@ -1090,6 +1309,9 @@ export class NapoleonicBattle {
       order: 'hold',
       moveTarget: center.clone(),
       targetRegimentId: null,
+      targetBridgeId: null,
+      pendingBridgeBuild: null,
+      pendingBridgeBlowId: null,
       selected: false,
       aliveCount: soldiers.length,
       maxCount: soldiers.length,
@@ -2012,6 +2234,9 @@ export class NapoleonicBattle {
         if (r.type === 'artillery' && r.entrenched) this.clearBarrier(r);
         r.order = 'move';
         r.targetRegimentId = null;
+        r.targetBridgeId = null;
+        r.pendingBridgeBuild = null;
+        r.pendingBridgeBlowId = null;
         r.desiredFacingYaw = facingYaw;
         r.moveTarget.set(tx, this.terrain.getHeightAt(tx, tz), tz);
       }
@@ -2090,12 +2315,38 @@ export class NapoleonicBattle {
       }
     }
 
+    // Allow right-clicking directly on an intact bridge with selected Artillery to bombard & destroy it!
+    const clickedBridge = this.environment.getBridgeAtPoint(worldPt.x, worldPt.z, 18);
+    if (clickedBridge && clickedBridge.intact) {
+      const selArt = selected.filter((r) => r.type === 'artillery');
+      if (selArt.length > 0 && selArt.length === selected.length) {
+        for (const bat of selArt) {
+          bat.order = 'attack';
+          bat.shotType = 'round';
+          bat.targetRegimentId = null;
+          bat.targetBridgeId = clickedBridge.id;
+          bat.moveTarget.set(clickedBridge.x, clickedBridge.deckY, clickedBridge.z);
+        }
+        this.refreshOrderLines();
+        this.onCallout?.(
+          'ARTILLERY TARGETING BRIDGE!',
+          new THREE.Vector3(clickedBridge.x, clickedBridge.deckY + 5, clickedBridge.z),
+          '#ffb84d'
+        );
+        this.sound.playOrderCue(true);
+        return;
+      }
+    }
+
     if (enemyTarget) {
       for (const r of selected) {
         const tgt = enemyTarget;
         this.dispatchOrderWithCourier(r, () => {
           r.order = r.type === 'cavalry' || r.type === 'general' ? 'charge' : 'attack';
           r.targetRegimentId = tgt.id;
+          r.targetBridgeId = null;
+          r.pendingBridgeBuild = null;
+          r.pendingBridgeBlowId = null;
           r.desiredFacingYaw = null;
           r.moveTarget.copy(tgt.center);
         });
@@ -2119,6 +2370,9 @@ export class NapoleonicBattle {
         if (r.type === 'artillery' && r.entrenched) this.clearBarrier(r);
         r.order = 'move';
         r.targetRegimentId = null;
+        r.targetBridgeId = null;
+        r.pendingBridgeBuild = null;
+        r.pendingBridgeBlowId = null;
         r.desiredFacingYaw = marchYaw;
         r.moveTarget.set(tx, this.terrain.getHeightAt(tx, tz), tz);
       });
@@ -2154,6 +2408,9 @@ export class NapoleonicBattle {
     for (const r of selected) {
       r.order = 'hold';
       r.targetRegimentId = null;
+      r.targetBridgeId = null;
+      r.pendingBridgeBuild = null;
+      r.pendingBridgeBlowId = null;
       r.moveTarget.copy(r.center);
     }
     this.refreshOrderLines();
@@ -2617,12 +2874,65 @@ export class NapoleonicBattle {
         r.morale = Math.min(maxMorale, r.morale + dt * (nearGeneral ? 3.8 : 1.2));
       }
 
+      // Execute pending engineer bridge build or demolition once regiment arrives at the river!
+      if (r.pendingBridgeBuild) {
+        const snap = r.pendingBridgeBuild;
+        if (Math.hypot(r.center.x - snap.x, r.center.z - snap.z) <= 115) {
+          const overlap = this.environment.bridges.some(
+            (b) => b.intact && Math.hypot(b.x - snap.x, b.z - snap.z) < 48
+          );
+          if (!overlap) {
+            const nb = this.environment.createPontoonBridge(
+              snap.x,
+              snap.z,
+              snap.angle,
+              snap.spanLength,
+              false
+            );
+            this.onCallout?.(
+              'SAPPERS BUILDING PONTOON BRIDGE...',
+              new THREE.Vector3(nb.x, nb.deckY + 4, nb.z),
+              '#7ef5e8'
+            );
+          }
+          r.pendingBridgeBuild = null;
+          r.order = 'hold';
+        }
+      }
+
+      if (r.pendingBridgeBlowId !== null) {
+        const b = this.environment.bridges.find((o) => o.id === r.pendingBridgeBlowId);
+        if (!b || !b.intact) {
+          r.pendingBridgeBlowId = null;
+        } else if (Math.hypot(r.center.x - b.x, r.center.z - b.z) <= 95) {
+          if (b.riggedTimer <= 0) {
+            b.riggedTimer = 1.1;
+            b.fuseMarker.visible = true;
+            this.onCallout?.(
+              'SAPPERS LIT FUSE! BLOWING BRIDGE...',
+              new THREE.Vector3(b.x, b.deckY + 4, b.z),
+              '#ff6b4a'
+            );
+            this.sound.playOrderCue(true);
+          }
+          r.pendingBridgeBlowId = null;
+          r.order = 'hold';
+        }
+      }
+
+      let targetBridge: Bridge | null = null;
+      if (r.type === 'artillery' && r.targetBridgeId !== null) {
+        const b = this.environment.bridges.find((o) => o.id === r.targetBridgeId && o.intact) ?? null;
+        if (b) targetBridge = b;
+        else r.targetBridgeId = null;
+      }
+
       let targetReg =
         r.targetRegimentId !== null
           ? this.regiments.find((o) => o.id === r.targetRegimentId && o.aliveCount > 0) ?? null
           : null;
 
-      if ((r.order === 'attack' || r.order === 'charge') && !targetReg) {
+      if ((r.order === 'attack' || r.order === 'charge') && !targetReg && !targetBridge) {
         targetReg = this.findNearestEnemyRegiment(r);
         r.targetRegimentId = targetReg ? targetReg.id : null;
       }
@@ -2633,7 +2943,14 @@ export class NapoleonicBattle {
       let goalX = r.center.x;
       let goalZ = r.center.z;
 
-      if (r.order === 'move') {
+      if (targetBridge && r.type === 'artillery') {
+        const d = Math.hypot(targetBridge.x - r.center.x, targetBridge.z - r.center.z);
+        if (d > r.range * 0.92 && !r.entrenched) {
+          wantsMove = true;
+          goalX = targetBridge.x;
+          goalZ = targetBridge.z;
+        }
+      } else if (r.order === 'move') {
         const d = Math.hypot(r.moveTarget.x - r.center.x, r.moveTarget.z - r.center.z);
         if (d > 4.0) {
           wantsMove = true;
@@ -2684,19 +3001,33 @@ export class NapoleonicBattle {
       const brookSpeedMult = r.inBrook ? 0.6 : 1.0;
 
       if (wantsMove) {
-        // Smart Bridge Pathfinding: if straight path hits deep water, route automatically to nearest intact bridge!
+        // Smart 3-Stage Bridge Crossing: Approach Near Bank -> Cross Straight Over Deck -> Exit Far Bank!
         let steerX = goalX;
         let steerZ = goalZ;
         const rawDx = goalX - r.center.x;
         const rawDz = goalZ - r.center.z;
         const rawD = Math.hypot(rawDx, rawDz);
 
-        if (rawD > 10) {
+        const currentBridgeHit = this.environment.getBridgeDeckAt(r.center.x, r.center.z);
+        if (currentBridgeHit && rawD > 14) {
+          // Already on a bridge deck: steer cleanly straight along the deck toward the exit closest to goal!
+          const b = currentBridgeHit.bridge;
+          const exitPlus = this.getBridgeBankPoint(b, 1);
+          const exitMinus = this.getBridgeBankPoint(b, -1);
+          const dPlus = Math.hypot(goalX - exitPlus.x, goalZ - exitPlus.z);
+          const dMinus = Math.hypot(goalX - exitMinus.x, goalZ - exitMinus.z);
+          const chosenExit = dPlus < dMinus ? exitPlus : exitMinus;
+          const distToExit = Math.hypot(chosenExit.x - r.center.x, chosenExit.z - r.center.z);
+          if (distToExit > 10) {
+            steerX = chosenExit.x;
+            steerZ = chosenExit.z;
+          }
+        } else if (rawD > 10) {
           const rxDir = rawDx / rawD;
           const rzDir = rawDz / rawD;
           let hitsWaterAhead = false;
-          const checkMax = Math.min(rawD, 75);
-          for (let probe = 14; probe <= checkMax; probe += 16) {
+          const checkMax = Math.min(rawD, 115);
+          for (let probe = 12; probe <= checkMax; probe += 14) {
             const px = r.center.x + rxDir * probe;
             const pz = r.center.z + rzDir * probe;
             if (this.terrain.isDeepWater(px, pz) && !this.environment.getBridgeDeckAt(px, pz)) {
@@ -2712,19 +3043,28 @@ export class NapoleonicBattle {
               if (!b.intact || b.buildProgress < 0.95) continue;
               const dToB = Math.hypot(b.x - r.center.x, b.z - r.center.z);
               const dFromB = Math.hypot(goalX - b.x, goalZ - b.z);
-              if (dToB < 16) {
-                bestBridge = b;
-                break;
-              }
               const cost = dToB * 1.15 + dFromB;
               if (cost < bestCost) {
                 bestCost = cost;
                 bestBridge = b;
               }
             }
-            if (bestBridge && Math.hypot(bestBridge.x - r.center.x, bestBridge.z - r.center.z) > 14) {
-              steerX = bestBridge.x;
-              steerZ = bestBridge.z;
+            if (bestBridge) {
+              const bankPlus = this.getBridgeBankPoint(bestBridge, 1);
+              const bankMinus = this.getBridgeBankPoint(bestBridge, -1);
+              const dToPlus = Math.hypot(r.center.x - bankPlus.x, r.center.z - bankPlus.z);
+              const dToMinus = Math.hypot(r.center.x - bankMinus.x, r.center.z - bankMinus.z);
+              const nearBank = dToPlus < dToMinus ? bankPlus : bankMinus;
+              const farBank = dToPlus < dToMinus ? bankMinus : bankPlus;
+              const nearDist = Math.min(dToPlus, dToMinus);
+              if (nearDist > 16) {
+                steerX = nearBank.x;
+                steerZ = nearBank.z;
+              } else {
+                // Lined up at bridge approach -> march straight across to far bank!
+                steerX = farBank.x;
+                steerZ = farBank.z;
+              }
             }
           }
         }
@@ -2782,7 +3122,11 @@ export class NapoleonicBattle {
       } else {
         // Recover stamina while halted!
         r.stamina = Math.min(100, r.stamina + dt * 4.5);
-        if (r.desiredFacingYaw !== null && r.order === 'hold' && (!autoEnemy || r.center.distanceTo(autoEnemy.center) > r.range * 1.15)) {
+        if (targetBridge && r.type === 'artillery') {
+          const dx = targetBridge.x - r.center.x;
+          const dz = targetBridge.z - r.center.z;
+          r.facingYaw = lerpAngle(r.facingYaw, Math.atan2(dx, dz), Math.min(1, dt * 3.2));
+        } else if (r.desiredFacingYaw !== null && r.order === 'hold' && (!autoEnemy || r.center.distanceTo(autoEnemy.center) > r.range * 1.15)) {
           r.facingYaw = lerpAngle(r.facingYaw, r.desiredFacingYaw, Math.min(1, dt * 2.5));
         } else if (autoEnemy && !r.entrenched) {
           const dx = autoEnemy.center.x - r.center.x;
@@ -2838,7 +3182,18 @@ export class NapoleonicBattle {
 
       // Combat firing & melee (continuous unlimited ammo — troops keep shooting all battle!)
       r.fireCooldown -= dt;
-      if (autoEnemy && autoEnemy.aliveCount > 0) {
+      if (targetBridge && r.type === 'artillery' && r.fireCooldown <= 0 && !wantsMove) {
+        const bDist = Math.hypot(targetBridge.x - r.center.x, targetBridge.z - r.center.z);
+        if (bDist <= r.range * 1.18) {
+          r.revealedTimer = 6.0;
+          this.fireArtilleryAtPoint(
+            r,
+            new THREE.Vector3(targetBridge.x, targetBridge.deckY, targetBridge.z),
+            cameraPos
+          );
+          r.fireCooldown = 5.0 + Math.random() * 0.8;
+        }
+      } else if (autoEnemy && autoEnemy.aliveCount > 0) {
         const dist = r.center.distanceTo(autoEnemy.center);
         const baseR =
           r.type === 'artillery' && r.shotType === 'canister'
@@ -2908,8 +3263,20 @@ export class NapoleonicBattle {
       if (odx * odx + odz * odz < 110 * 110) nearObs.push(ob);
     }
 
-    // Check if the regiment is currently funneling across an intact bridge!
-    const regBridge = this.environment.getBridgeDeckAt(r.center.x, r.center.z);
+    // Find any intact bridge this regiment is currently crossing OR approaching (within 68m) for clean funneling!
+    let nearBridge: Bridge | null = this.environment.getBridgeDeckAt(r.center.x, r.center.z)?.bridge ?? null;
+    if (!nearBridge) {
+      let bestBD = 68;
+      for (const b of this.environment.bridges) {
+        if (!b.intact || b.buildProgress < 0.95) continue;
+        const d = Math.hypot(b.x - r.center.x, b.z - r.center.z);
+        if (d < bestBD) {
+          bestBD = d;
+          nearBridge = b;
+        }
+      }
+    }
+    const centerOnBridge = !!this.environment.getBridgeDeckAt(r.center.x, r.center.z);
 
     let duelSoundPlayed = false;
 
@@ -3054,27 +3421,59 @@ export class NapoleonicBattle {
         continue;
       }
 
-      const tx = r.center.x + s.slotX * cosY + s.slotZ * sinY;
-      const tz = r.center.z - s.slotX * sinY + s.slotZ * cosY;
-      // If regiment is crossing a bridge & slot falls off the sides into deep water, funnel neatly onto bridge deck!
-      let goalSX = tx;
-      let goalSZ = tz;
-      if (regBridge && this.terrain.isDeepWater(tx, tz) && !this.environment.getBridgeDeckAt(tx, tz)) {
-        const bSin = Math.sin(regBridge.angle);
-        const bCos = Math.cos(regBridge.angle);
-        const relX = tx - regBridge.x;
-        const relZ = tz - regBridge.z;
-        const along = THREE.MathUtils.clamp(relX * bSin + relZ * bCos, -regBridge.length * 0.48, regBridge.length * 0.48);
-        const across = THREE.MathUtils.clamp(relX * bCos - relZ * bSin, -regBridge.width * 0.42, regBridge.width * 0.42);
-        goalSX = regBridge.x + bSin * along + bCos * across;
-        goalSZ = regBridge.z + bCos * along - bSin * across;
+      // When crossing a bridge, smoothly funnel wide battalion lines into a tight column right down the bridge deck!
+      let effSlotX = s.slotX;
+      let effSlotZ = s.slotZ;
+      if (centerOnBridge && nearBridge) {
+        const maxHalfW = nearBridge.width * 0.34;
+        if (Math.abs(effSlotX) > maxHalfW) {
+          const overflow = Math.abs(effSlotX) - maxHalfW;
+          effSlotX = Math.sign(effSlotX) * (maxHalfW * 0.65 + (s.slotIndex % 7 - 3) * 0.6);
+          effSlotZ -= overflow * 0.85;
+        }
       }
 
-      const dx = goalSX - s.pos.x;
-      const dz = goalSZ - s.pos.z;
-      const d = Math.hypot(dx, dz);
+      const tx = r.center.x + effSlotX * cosY + effSlotZ * sinY;
+      const tz = r.center.z - effSlotX * sinY + effSlotZ * cosY;
+      let goalSX = tx;
+      let goalSZ = tz;
+
+      if (nearBridge && this.terrain.isDeepWater(tx, tz) && !this.environment.getBridgeDeckAt(tx, tz)) {
+        const bSin = Math.sin(nearBridge.angle);
+        const bCos = Math.cos(nearBridge.angle);
+        const relX = tx - nearBridge.x;
+        const relZ = tz - nearBridge.z;
+        const along = THREE.MathUtils.clamp(
+          relX * bSin + relZ * bCos,
+          -nearBridge.length * 0.52,
+          nearBridge.length * 0.52
+        );
+        const across = THREE.MathUtils.clamp(
+          relX * bCos - relZ * bSin,
+          -nearBridge.width * 0.38,
+          nearBridge.width * 0.38
+        );
+        goalSX = nearBridge.x + bSin * along + bCos * across;
+        goalSZ = nearBridge.z + bCos * along - bSin * across;
+      }
+
+      let dx = goalSX - s.pos.x;
+      let dz = goalSZ - s.pos.z;
+      let d = Math.hypot(dx, dz);
+
+      // If straight path for a straggler soldier hits deep water, route them through nearBridge center!
+      if (d > 2.5 && nearBridge) {
+        const probeX = s.pos.x + (dx / d) * Math.min(d, 5.0);
+        const probeZ = s.pos.z + (dz / d) * Math.min(d, 5.0);
+        if (this.terrain.isDeepWater(probeX, probeZ) && !this.environment.getBridgeDeckAt(probeX, probeZ)) {
+          dx = nearBridge.x - s.pos.x;
+          dz = nearBridge.z - s.pos.z;
+          d = Math.hypot(dx, dz);
+        }
+      }
+
       if (d > 0.15) {
-        const step = Math.min(d, maxSpd * dt);
+        const step = Math.min(d, maxSpd * 1.15 * dt);
         const nx = s.pos.x + (dx / d) * step;
         const nz = s.pos.z + (dz / d) * step;
         if (!this.terrain.isDeepWater(nx, nz) || this.environment.getBridgeDeckAt(nx, nz)) {
@@ -3232,7 +3631,11 @@ export class NapoleonicBattle {
     this.sound.playCanisterBlast(battery.center.distanceTo(cameraPos));
   }
 
-  private fireArtillerySalvo(battery: Regiment, target: Regiment, cameraPos: THREE.Vector3): void {
+  private fireArtilleryAtPoint(
+    battery: Regiment,
+    targetPoint: THREE.Vector3,
+    cameraPos: THREE.Vector3
+  ): void {
     const guns = battery.soldiers.filter((s) => s.alive && s.cannonIndex >= 0);
     if (guns.length === 0) return;
 
@@ -3247,9 +3650,9 @@ export class NapoleonicBattle {
         gun.pos.z + Math.cos(gun.yaw) * 3.8
       );
       const aim = new THREE.Vector3(
-        target.center.x + (Math.random() - 0.5) * 20,
-        target.center.y + 0.5,
-        target.center.z + (Math.random() - 0.5) * 20
+        targetPoint.x + (Math.random() - 0.5) * 14,
+        targetPoint.y + 0.5,
+        targetPoint.z + (Math.random() - 0.5) * 14
       );
 
       const flightTime = THREE.MathUtils.clamp(start.distanceTo(aim) / 98, 0.8, 3.2);
@@ -3273,6 +3676,10 @@ export class NapoleonicBattle {
     }
 
     this.sound.playCannonBoom(battery.center.distanceTo(cameraPos));
+  }
+
+  private fireArtillerySalvo(battery: Regiment, target: Regiment, cameraPos: THREE.Vector3): void {
+    this.fireArtilleryAtPoint(battery, target.center, cameraPos);
   }
 
   private resolveCavalryChargeImpact(

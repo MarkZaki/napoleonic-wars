@@ -479,13 +479,13 @@ export class HUD {
       this.toolBannerEl.style.borderColor = '#5ef2a8';
       this.toolBannerEl.style.color = '#5ef2a8';
       this.toolBannerEl.textContent =
-        '🌉 PONTOON ENGINEER · CLICK OVER RIVER TO BUILD BRIDGE (SHIFT=MULTI · RMB/ESC CANCEL)';
+        '🌉 PONTOON ENGINEERS · CLICK RIVER TO BUILD (USES NEARBY OR SELECTED INFANTRY · RMB/ESC CANCEL)';
     } else if (mode === 'blow') {
       this.toolBannerEl.style.display = 'block';
       this.toolBannerEl.style.borderColor = '#ff5b4d';
       this.toolBannerEl.style.color = '#ff7d70';
       this.toolBannerEl.textContent =
-        '💥 DEMOLITION SAPPERS · CLICK ANY INTACT BRIDGE TO LIGHT FUSE & BLOW IT (RMB/ESC CANCEL)';
+        '💥 BLOW BRIDGE · CLICK INTACT BRIDGE (NEARBY/SELECTED TROOPS RIG FUSE, OR SELECTED ARTILLERY SHELLS IT)';
     } else {
       this.toolBannerEl.style.display = 'none';
     }

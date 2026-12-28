@@ -527,18 +527,16 @@ export class Terrain {
         const dist = Math.abs(x - cx);
         if (!best || dist < best.dist) {
           const dxdz = this.evalRiverSlope(r, z);
-          // River tangent is (dxdz, 1), so perpendicular crossing vector is (1, -dxdz)
           const angle = Math.atan2(1, -dxdz);
-          best = { x: cx, z, angle, spanLength: r.halfWidth * 2 + 24, dist };
+          best = { x: cx, z, angle, spanLength: r.halfWidth * 3.1 + 10, dist };
         }
       } else {
         const cz = this.evalRiverCenter(r, x);
         const dist = Math.abs(z - cz);
         if (!best || dist < best.dist) {
           const dzdx = this.evalRiverSlope(r, x);
-          // River tangent is (1, dzdx), so perpendicular crossing vector is (-dzdx, 1)
           const angle = Math.atan2(-dzdx, 1);
-          best = { x, z: cz, angle, spanLength: r.halfWidth * 2 + 24, dist };
+          best = { x, z: cz, angle, spanLength: r.halfWidth * 3.1 + 10, dist };
         }
       }
     }
@@ -655,16 +653,26 @@ export class Terrain {
       }
     }
 
-    // Carve deep, unmistakable water channels for every active river!
+    // Carve deep water channels with gentle riverside floodplains so bridges sit flush with both banks!
     for (const r of this.activeRivers) {
       const d =
         r.axis === 'ns'
           ? Math.abs(x - this.evalRiverCenter(r, z))
           : Math.abs(z - this.evalRiverCenter(r, x));
-      const bankOuter = r.halfWidth * 1.9;
-      if (d < bankOuter) {
-        const carveT = 1 - THREE.MathUtils.smoothstep(d, r.halfWidth * 0.62, bankOuter);
-        h = THREE.MathUtils.lerp(h, this.waterLevel - 8.2, carveT);
+      const bankHeight = this.waterLevel + 2.6; // Gentle, consistent riverside bank elevation (+1.1m)
+      const valleyOuter = r.halfWidth * 3.1;
+      const bankEdge = r.halfWidth * 1.48;
+      const channelInner = r.halfWidth * 0.72;
+
+      if (d < valleyOuter) {
+        // First ease surrounding hills gently down to riverside bank height
+        const valleyT = 1 - THREE.MathUtils.smoothstep(d, bankEdge, valleyOuter);
+        h = THREE.MathUtils.lerp(h, bankHeight, valleyT);
+      }
+      if (d < bankEdge) {
+        // Then carve the submerged riverbed cleanly below waterLevel
+        const carveT = 1 - THREE.MathUtils.smoothstep(d, channelInner, bankEdge);
+        h = THREE.MathUtils.lerp(h, this.waterLevel - 7.4, carveT);
       }
     }
 
