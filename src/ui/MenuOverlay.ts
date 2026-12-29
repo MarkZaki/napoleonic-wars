@@ -1,4 +1,5 @@
 import {
+  AIDifficulty,
   ArmyScale,
   BattleConfig,
   BattleOverview,
@@ -20,6 +21,7 @@ export class MenuOverlay {
   private randomSeed: number = Math.floor(1000 + Math.random() * 8999);
   private selectedFaction: Faction = 'french';
   private selectedScale: ArmyScale = 'grand';
+  private selectedDifficulty: AIDifficulty = 'marshal';
   private fogOfWar = true;
   private courierRealism = false;
 
@@ -61,7 +63,7 @@ export class MenuOverlay {
         EMPEROR'S FIELD
       </h1>
       <div style="font-size: 12px; color: #c9d4de; margin-bottom: 18px; font-family: 'Segoe UI', sans-serif;">
-        64 Formations · 96 Cannons · Up to 9,100 Soldiers · Demi-Brigades, Battalions, Cavalry Corps &amp; Marshals
+        80 Formations · 128 Cannons · Up to 15,000 Soldiers · Combined-Arms Grand-Marshal AI
       </div>
     `;
 
@@ -160,9 +162,9 @@ export class MenuOverlay {
     const scaleGrp = makeOptionGroup('ARMY SCALE (SOLDIERS)');
     const scaleBtns = new Map<ArmyScale, HTMLButtonElement>();
     for (const [sc, label] of [
-      ['standard', '4,000'],
-      ['grand', '6,300'],
-      ['epic', '9,100'],
+      ['standard', '6,500'],
+      ['grand', '10,000'],
+      ['epic', '14,000'],
     ] as const) {
       const b = document.createElement('button');
       b.textContent = label;
@@ -178,6 +180,34 @@ export class MenuOverlay {
     }
     optionsGrid.append(factionGrp.box, scaleGrp.box);
     this.startPanel.appendChild(optionsGrid);
+
+    // 2b. AI Commander Difficulty Selector
+    const diffGrp = makeOptionGroup('ENEMY AI COMMANDER DIFFICULTY');
+    diffGrp.box.style.marginBottom = '10px';
+    const diffBtns = new Map<AIDifficulty, HTMLButtonElement>();
+    for (const [diff, label, accent] of [
+      ['commander', 'Commander (Normal)', '#7ef5e8'],
+      ['marshal', 'Marshal (Hard)', '#f3d27d'],
+      ['emperor', 'Emperor (Brutal +15%)', '#ff6b57'],
+    ] as const) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText =
+        'cursor:pointer;flex:1;padding:6px 6px;font-size:11px;font-weight:700;border-radius:5px;border:1.5px solid transparent;';
+      b.onclick = () => {
+        this.selectedDifficulty = diff;
+        for (const [k, btn] of diffBtns)
+          styleOptBtn(
+            btn,
+            k === diff,
+            k === 'emperor' ? '#ff6b57' : k === 'marshal' ? '#f3d27d' : '#7ef5e8'
+          );
+      };
+      diffBtns.set(diff, b);
+      styleOptBtn(b, diff === this.selectedDifficulty, accent);
+      diffGrp.row.appendChild(b);
+    }
+    this.startPanel.appendChild(diffGrp.box);
 
     // 3. Realism Options (Fog of War + Aide-de-Camp Courier Delay)
     const realismGrp = makeOptionGroup('TACTICAL REALISM OPTIONS');
@@ -352,6 +382,7 @@ export class MenuOverlay {
       randomSeed: this.selectedBattlefield === 'random' ? this.randomSeed : undefined,
       playerFaction: this.selectedFaction,
       armyScale: this.selectedScale,
+      aiDifficulty: this.selectedDifficulty,
       fogOfWar: this.fogOfWar,
       courierRealism: this.courierRealism,
     };

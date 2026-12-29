@@ -10,12 +10,14 @@ export type RegimentOrder = 'hold' | 'move' | 'attack' | 'charge' | 'rout';
 export type FormationType = 'line' | 'column' | 'square' | 'skirmish';
 export type ShotType = 'round' | 'canister';
 export type ArmyScale = 'standard' | 'grand' | 'epic';
+export type AIDifficulty = 'commander' | 'marshal' | 'emperor';
 
 export interface BattleConfig {
   battlefield: BattlefieldId;
   randomSeed?: number;
   playerFaction: Faction;
   armyScale: ArmyScale;
+  aiDifficulty: AIDifficulty;
   fogOfWar: boolean;
   courierRealism: boolean;
 }
@@ -56,6 +58,7 @@ export interface SoldierData {
   maxHp: number;
   alive: boolean;
   deadSettled: boolean;
+  wasHidden: boolean;
   fallProgress: number;
   fallDir: number;
   knockVel: THREE.Vector3;
@@ -223,6 +226,7 @@ export class NapoleonicBattle {
   public battlefield: BattlefieldId = 'austerlitz';
   public playerFaction: Faction = 'french';
   public armyScale: ArmyScale = 'grand';
+  public aiDifficulty: AIDifficulty = 'marshal';
   public fogOfWar = true;
   public courierRealism = false;
   public deploymentPhase = false;
@@ -293,8 +297,9 @@ export class NapoleonicBattle {
   private barrierEarthMat: THREE.MeshStandardMaterial;
   private barrierWoodMat: THREE.MeshStandardMaterial;
 
-  private readonly maxSmokes = 820;
+  private readonly maxSmokes = 1100;
   private colorsDirty = false;
+  private simFrame = 0;
   private regByIdMap = new Map<number, Regiment>();
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
@@ -1087,6 +1092,7 @@ export class NapoleonicBattle {
       this.battlefield = config.battlefield;
       this.playerFaction = config.playerFaction;
       this.armyScale = config.armyScale;
+      this.aiDifficulty = config.aiDifficulty;
       this.fogOfWar = config.fogOfWar;
       this.courierRealism = config.courierRealism;
     }
@@ -1155,86 +1161,102 @@ export class NapoleonicBattle {
     let horseIdx = 0;
     let cannonIdx = 0;
 
-    // ─── FRENCH GRANDE ARMÉE (32 Formations · Demi-Brigades, Battalions, Cavalry Corps & 48 Guns!) ───
+    // ─── FRENCH GRANDE ARMÉE (40 Formations · 21 Infantry, 9 Cavalry, 8×8=64 Cannons, 2 Marshals!) ───
     const frenchSpecs: { name: string; type: UnitType; x: number; z: number }[] = [
-      // First Battle Line — 10 Infantry Battalions & Demi-Brigades
-      { name: '1st Demi-Brigade', type: 'infantry', x: -540, z: 255 },
-      { name: '3rd Voltigeurs', type: 'infantry', x: -420, z: 240 },
-      { name: '4th Line Battalion', type: 'infantry', x: -300, z: 230 },
-      { name: '10th Light Demi-Brigade', type: 'infantry', x: -180, z: 222 },
-      { name: '18th Line Battalion', type: 'infantry', x: -60, z: 216 },
-      { name: '24th Light Tirailleurs', type: 'infantry', x: 60, z: 216 },
-      { name: '28th Line Battalion', type: 'infantry', x: 180, z: 222 },
-      { name: '36th Demi-Brigade', type: 'infantry', x: 300, z: 230 },
-      { name: '57th "Le Terrible"', type: 'infantry', x: 420, z: 240 },
-      { name: '88th Line Battalion', type: 'infantry', x: 540, z: 255 },
-      // Second Echelon & Imperial Guard Corps — 7 Infantry Formations
-      { name: '14th Line Reserve', type: 'infantry', x: -450, z: 320 },
-      { name: '30th Demi-Brigade', type: 'infantry', x: -300, z: 310 },
-      { name: 'Young Guard Tirailleurs', type: 'infantry', x: -150, z: 305 },
-      { name: 'Middle Guard Fusiliers', type: 'infantry', x: 0, z: 302 },
-      { name: 'Old Guard Grenadiers', type: 'infantry', x: 150, z: 305 },
-      { name: 'Old Guard Chasseurs', type: 'infantry', x: 300, z: 310 },
-      { name: 'Oudinot Grenadiers', type: 'infantry', x: 450, z: 320 },
-      // Cavalry Corps — 7 Heavy & Light Cavalry Brigades
-      { name: '1st Cuirassiers', type: 'cavalry', x: -665, z: 265 },
-      { name: '5th Cuirassiers', type: 'cavalry', x: -560, z: 355 },
-      { name: '4th Hussars', type: 'cavalry', x: -360, z: 380 },
-      { name: '2nd Dragoons', type: 'cavalry', x: -160, z: 375 },
-      { name: 'Chasseurs à Cheval', type: 'cavalry', x: 160, z: 375 },
-      { name: 'Empress Dragoons', type: 'cavalry', x: 560, z: 355 },
-      { name: 'Polish Lancers', type: 'cavalry', x: 665, z: 265 },
-      // Grand Artillery Park — 6 Batteries × 8 Cannons = 48 French Cannons!
-      { name: 'Far-West 8-pdr Battery', type: 'artillery', x: -520, z: 425 },
-      { name: 'West 12-pdr Battery', type: 'artillery', x: -310, z: 420 },
-      { name: 'Guard Horse Battery', type: 'artillery', x: -105, z: 432 },
-      { name: 'Grand Center Battery', type: 'artillery', x: 105, z: 432 },
-      { name: 'East 12-pdr Battery', type: 'artillery', x: 310, z: 420 },
-      { name: 'Far-East Howitzer Battery', type: 'artillery', x: 520, z: 425 },
+      // First Battle Line — 12 Infantry Battalions, Demi-Brigades & Light Voltigeurs
+      { name: '1st Demi-Brigade', type: 'infantry', x: -640, z: 262 },
+      { name: '3rd Voltigeurs', type: 'infantry', x: -525, z: 248 },
+      { name: '4th Line Battalion', type: 'infantry', x: -410, z: 236 },
+      { name: '9th Light Tirailleurs', type: 'infantry', x: -295, z: 226 },
+      { name: '10th Light Demi-Brigade', type: 'infantry', x: -180, z: 218 },
+      { name: '18th Line Battalion', type: 'infantry', x: -62, z: 214 },
+      { name: '24th Light Voltigeurs', type: 'infantry', x: 62, z: 214 },
+      { name: '28th Line Battalion', type: 'infantry', x: 180, z: 218 },
+      { name: '36th Demi-Brigade', type: 'infantry', x: 295, z: 226 },
+      { name: '57th "Le Terrible"', type: 'infantry', x: 410, z: 236 },
+      { name: '75th Demi-Brigade', type: 'infantry', x: 525, z: 248 },
+      { name: '88th Line Battalion', type: 'infantry', x: 640, z: 262 },
+      // Second Echelon & Imperial Guard Corps — 9 Infantry & Grenadier Formations
+      { name: '14th Line Reserve', type: 'infantry', x: -560, z: 326 },
+      { name: '30th Demi-Brigade', type: 'infantry', x: -420, z: 316 },
+      { name: '43rd Line Battalion', type: 'infantry', x: -280, z: 308 },
+      { name: 'Young Guard Tirailleurs', type: 'infantry', x: -140, z: 302 },
+      { name: 'Middle Guard Fusiliers', type: 'infantry', x: 0, z: 298 },
+      { name: 'Old Guard Grenadiers', type: 'infantry', x: 140, z: 302 },
+      { name: 'Old Guard Chasseurs', type: 'infantry', x: 280, z: 308 },
+      { name: 'Oudinot Grenadiers', type: 'infantry', x: 420, z: 316 },
+      { name: '108th Reserve Demi-Brigade', type: 'infantry', x: 560, z: 326 },
+      // Cavalry Corps — 9 Heavy & Light Cavalry Brigades on Both Wings
+      { name: '1st Cuirassiers', type: 'cavalry', x: -745, z: 278 },
+      { name: '5th Cuirassiers', type: 'cavalry', x: -640, z: 356 },
+      { name: '1st Carabiniers', type: 'cavalry', x: -480, z: 382 },
+      { name: '4th Hussars', type: 'cavalry', x: -310, z: 382 },
+      { name: '2nd Dragoons', type: 'cavalry', x: -140, z: 378 },
+      { name: 'Chasseurs à Cheval', type: 'cavalry', x: 140, z: 378 },
+      { name: 'Empress Dragoons', type: 'cavalry', x: 310, z: 382 },
+      { name: '2nd Red Lancers', type: 'cavalry', x: 640, z: 356 },
+      { name: 'Polish Lancers', type: 'cavalry', x: 745, z: 278 },
+      // Grand Artillery Park — 8 Batteries × 8 Cannons = 64 French Cannons!
+      { name: 'Left-Wing Horse Battery', type: 'artillery', x: -660, z: 428 },
+      { name: 'Far-West 8-pdr Battery', type: 'artillery', x: -475, z: 422 },
+      { name: 'West 12-pdr Battery', type: 'artillery', x: -290, z: 422 },
+      { name: 'Guard Horse Battery', type: 'artillery', x: -100, z: 432 },
+      { name: 'Grand Center Battery', type: 'artillery', x: 100, z: 432 },
+      { name: 'East 12-pdr Battery', type: 'artillery', x: 290, z: 422 },
+      { name: 'Far-East Howitzer Battery', type: 'artillery', x: 475, z: 422 },
+      { name: 'Right-Wing Horse Battery', type: 'artillery', x: 660, z: 428 },
       // Imperial Command Staff — 2 Marshals
-      { name: 'Napoleon & Imperial Staff', type: 'general', x: 0, z: 368 },
-      { name: 'Marshal Davout & III Corps', type: 'general', x: -260, z: 368 },
+      { name: 'Napoleon & Imperial Staff', type: 'general', x: 110, z: 365 },
+      { name: 'Marshal Davout & III Corps', type: 'general', x: -240, z: 365 },
     ];
 
-    // ─── IMPERIAL COALITION (32 Formations · 48 Cannons & Full Corps Echelons!) ───
+    // ─── IMPERIAL COALITION (40 Formations · 21 Infantry, 9 Cavalry, 8×8=64 Cannons, 2 Marshals!) ───
     const coalitionSpecs: { name: string; type: UnitType; x: number; z: number }[] = [
-      // First Battle Line — 10 Infantry Battalions & Demi-Brigades
-      { name: 'Novgorod Musketeers', type: 'infantry', x: -540, z: -262 },
-      { name: '6th Jäger Battalion', type: 'infantry', x: -420, z: -248 },
-      { name: 'Apsheron Musketeers', type: 'infantry', x: -300, z: -236 },
-      { name: 'Semenovsky Guard', type: 'infantry', x: -180, z: -228 },
-      { name: 'Preobrazhensky Guard', type: 'infantry', x: -60, z: -222 },
-      { name: 'Austrian Grenadiers', type: 'infantry', x: 60, z: -222 },
-      { name: 'Salzburg Demi-Brigade', type: 'infantry', x: 180, z: -228 },
-      { name: 'Kaiser Infantry', type: 'infantry', x: 300, z: -236 },
-      { name: 'Moravian Fusiliers', type: 'infantry', x: 420, z: -248 },
-      { name: 'Deutschmeister Line', type: 'infantry', x: 540, z: -262 },
-      // Second Echelon & Imperial Reserve — 7 Infantry Formations
-      { name: 'Podolia Musketeers', type: 'infantry', x: -450, z: -326 },
-      { name: 'Azov Musketeers', type: 'infantry', x: -300, z: -316 },
-      { name: 'Izmailovsky Guard', type: 'infantry', x: -150, z: -310 },
-      { name: 'Pavlovsky Grenadiers', type: 'infantry', x: 0, z: -308 },
-      { name: 'Imperial Reserve Guard', type: 'infantry', x: 150, z: -310 },
-      { name: 'Vienna Fusiliers', type: 'infantry', x: 300, z: -316 },
-      { name: 'Hungarian Grenadiers', type: 'infantry', x: 450, z: -326 },
-      // Cavalry Corps — 7 Heavy & Light Cavalry Brigades
-      { name: 'Imperial Uhlans', type: 'cavalry', x: -665, z: -272 },
-      { name: 'Guard Horse Cuirassiers', type: 'cavalry', x: -560, z: -362 },
-      { name: 'Chevalier Guard', type: 'cavalry', x: -360, z: -386 },
-      { name: 'Pavlograd Hussars', type: 'cavalry', x: -160, z: -382 },
-      { name: 'Austrian Dragoons', type: 'cavalry', x: 160, z: -382 },
-      { name: 'Lichtenstein Cuirassiers', type: 'cavalry', x: 560, z: -362 },
-      { name: 'Cossack Brigade', type: 'cavalry', x: 665, z: -272 },
-      // Imperial Artillery Park — 6 Batteries × 8 Cannons = 48 Coalition Cannons!
-      { name: 'Far-West Imperial Battery', type: 'artillery', x: -520, z: -432 },
-      { name: 'North-West Battery', type: 'artillery', x: -310, z: -426 },
-      { name: 'Guard Horse Battery', type: 'artillery', x: -105, z: -438 },
-      { name: 'Imperial Grand Battery', type: 'artillery', x: 105, z: -438 },
-      { name: 'North-East Battery', type: 'artillery', x: 310, z: -426 },
-      { name: 'Far-East Heavy Battery', type: 'artillery', x: 520, z: -432 },
-      // Coalition Command Staff — 2 Generals
-      { name: 'Kutuzov & Imperial Staff', type: 'general', x: 0, z: -374 },
-      { name: 'Prince Bagration & Staff', type: 'general', x: -260, z: -374 },
+      // First Battle Line — 12 Infantry Battalions, Musketeers & Jägers
+      { name: 'Novgorod Musketeers', type: 'infantry', x: -640, z: -268 },
+      { name: '6th Jäger Battalion', type: 'infantry', x: -525, z: -254 },
+      { name: 'Apsheron Musketeers', type: 'infantry', x: -410, z: -242 },
+      { name: '8th Jäger Skirmishers', type: 'infantry', x: -295, z: -232 },
+      { name: 'Semenovsky Guard', type: 'infantry', x: -180, z: -224 },
+      { name: 'Preobrazhensky Guard', type: 'infantry', x: -62, z: -220 },
+      { name: 'Austrian Grenadiers', type: 'infantry', x: 62, z: -220 },
+      { name: 'Salzburg Demi-Brigade', type: 'infantry', x: 180, z: -224 },
+      { name: 'Kaiser Infantry', type: 'infantry', x: 295, z: -232 },
+      { name: 'Moravian Fusiliers', type: 'infantry', x: 410, z: -242 },
+      { name: 'Bohemian Jägers', type: 'infantry', x: 525, z: -254 },
+      { name: 'Deutschmeister Line', type: 'infantry', x: 640, z: -268 },
+      // Second Echelon & Imperial Reserve Corps — 9 Infantry & Grenadier Formations
+      { name: 'Podolia Musketeers', type: 'infantry', x: -560, z: -332 },
+      { name: 'Azov Musketeers', type: 'infantry', x: -420, z: -322 },
+      { name: 'Moscow Grenadiers', type: 'infantry', x: -280, z: -314 },
+      { name: 'Izmailovsky Guard', type: 'infantry', x: -140, z: -308 },
+      { name: 'Pavlovsky Grenadiers', type: 'infantry', x: 0, z: -304 },
+      { name: 'Imperial Reserve Guard', type: 'infantry', x: 140, z: -308 },
+      { name: 'Vienna Fusiliers', type: 'infantry', x: 280, z: -314 },
+      { name: 'Hungarian Grenadiers', type: 'infantry', x: 420, z: -322 },
+      { name: 'Prussian Reserve Line', type: 'infantry', x: 560, z: -332 },
+      // Cavalry Corps — 9 Heavy & Light Cavalry Brigades
+      { name: 'Imperial Uhlans', type: 'cavalry', x: -745, z: -282 },
+      { name: 'Guard Horse Cuirassiers', type: 'cavalry', x: -640, z: -362 },
+      { name: 'Tsar Life Cuirassiers', type: 'cavalry', x: -480, z: -388 },
+      { name: 'Chevalier Guard', type: 'cavalry', x: -310, z: -388 },
+      { name: 'Pavlograd Hussars', type: 'cavalry', x: -140, z: -384 },
+      { name: 'Austrian Dragoons', type: 'cavalry', x: 140, z: -384 },
+      { name: 'Hesse-Homburg Hussars', type: 'cavalry', x: 310, z: -388 },
+      { name: 'Lichtenstein Cuirassiers', type: 'cavalry', x: 640, z: -362 },
+      { name: 'Cossack Brigade', type: 'cavalry', x: 745, z: -282 },
+      // Imperial Artillery Park — 8 Batteries × 8 Cannons = 64 Coalition Cannons!
+      { name: 'Left-Wing Horse Battery', type: 'artillery', x: -660, z: -434 },
+      { name: 'Far-West Imperial Battery', type: 'artillery', x: -475, z: -428 },
+      { name: 'North-West Battery', type: 'artillery', x: -290, z: -428 },
+      { name: 'Guard Horse Battery', type: 'artillery', x: -100, z: -438 },
+      { name: 'Imperial Grand Battery', type: 'artillery', x: 100, z: -438 },
+      { name: 'North-East Battery', type: 'artillery', x: 290, z: -428 },
+      { name: 'Far-East Heavy Battery', type: 'artillery', x: 475, z: -428 },
+      { name: 'Right-Wing Horse Battery', type: 'artillery', x: 660, z: -434 },
+      // Coalition Command Staff — 2 Marshals
+      { name: 'Kutuzov & Imperial Staff', type: 'general', x: 110, z: -372 },
+      { name: 'Prince Bagration & Staff', type: 'general', x: -240, z: -372 },
     ];
 
     const createAll = (
@@ -1263,34 +1285,38 @@ export class NapoleonicBattle {
     createAll(frenchSpecs, 'french', Math.PI);
     createAll(coalitionSpecs, 'coalition', 0);
 
-    // Mark 4 flanking historical reinforcement brigades per side as off-map Reserves (arrive at 42s!)
+    // Mark 6 flanking historical reinforcement brigades per side as off-map Reserves (arrive at 40s!)
     const frenchReinf = this.regiments.filter(
       (r) =>
         r.faction === 'french' &&
         (r.name.includes('14th Line') ||
           r.name.includes('Oudinot') ||
+          r.name.includes('108th Reserve') ||
           r.name.includes('Chasseurs à Cheval') ||
-          r.name.includes('Empress Dragoons'))
+          r.name.includes('Empress Dragoons') ||
+          r.name.includes('2nd Red Lancers'))
     );
     const coalReinf = this.regiments.filter(
       (r) =>
         r.faction === 'coalition' &&
         (r.name.includes('Podolia') ||
           r.name.includes('Hungarian') ||
+          r.name.includes('Prussian Reserve') ||
           r.name.includes('Austrian Dragoons') ||
-          r.name.includes('Lichtenstein'))
+          r.name.includes('Lichtenstein') ||
+          r.name.includes('Hesse-Homburg'))
     );
     frenchReinf.forEach((r, idx) => {
       r.inReserve = true;
-      const sideX = idx % 2 === 0 ? -740 : 740;
-      r.center.set(sideX, 0, 270 + Math.floor(idx / 2) * 55);
+      const sideX = idx % 2 === 0 ? -770 : 770;
+      r.center.set(sideX, 0, 250 + Math.floor(idx / 2) * 58);
       this.snapSoldiersToFormation(r);
       r.flagGroup.visible = false;
     });
     coalReinf.forEach((r, idx) => {
       r.inReserve = true;
-      const sideX = idx % 2 === 0 ? -740 : 740;
-      r.center.set(sideX, 0, -270 - Math.floor(idx / 2) * 55);
+      const sideX = idx % 2 === 0 ? -770 : 770;
+      r.center.set(sideX, 0, -250 - Math.floor(idx / 2) * 58);
       this.snapSoldiersToFormation(r);
       r.flagGroup.visible = false;
     });
@@ -1302,17 +1328,23 @@ export class NapoleonicBattle {
     this.syncInstancedMeshes();
   }
 
-  private getUnitCountForScale(type: UnitType): number {
+  private getUnitCountForScale(type: UnitType, faction: Faction): number {
+    const isEmperorAI =
+      this.aiDifficulty === 'emperor' && faction !== this.playerFaction && type !== 'artillery';
+    const aiBonus = isEmperorAI ? 1.15 : 1.0;
+
+    let base: number;
     if (this.armyScale === 'standard') {
-      // 64 Formations · ~4,000 soldiers & 96 cannons!
-      return type === 'infantry' ? 84 : type === 'cavalry' ? 46 : type === 'general' ? 28 : 32;
+      // 80 Formations · ~6,500 soldiers & 128 cannons!
+      base = type === 'infantry' ? 112 : type === 'cavalry' ? 64 : type === 'general' ? 36 : 32;
+    } else if (this.armyScale === 'epic') {
+      // 80 Formations · ~14,000+ soldiers & 128 cannons (colossal grand-corps scale!)
+      base = type === 'infantry' ? 260 : type === 'cavalry' ? 132 : type === 'general' ? 60 : 32;
+    } else {
+      // Grand Armée default: 80 Formations · ~10,000 soldiers & 128 cannons!
+      base = type === 'infantry' ? 180 : type === 'cavalry' ? 96 : type === 'general' ? 48 : 32;
     }
-    if (this.armyScale === 'epic') {
-      // 64 Formations · ~9,120 soldiers & 96 cannons (colossal cinematic scale!)
-      return type === 'infantry' ? 210 : type === 'cavalry' ? 100 : type === 'general' ? 48 : 32;
-    }
-    // Grand Armée default: 64 Formations · ~6,300 soldiers & 96 cannons!
-    return type === 'infantry' ? 140 : type === 'cavalry' ? 72 : type === 'general' ? 38 : 32;
+    return Math.round(base * aiBonus);
   }
 
   private createRegiment(
@@ -1329,13 +1361,13 @@ export class NapoleonicBattle {
     const cy = this.terrain.getHeightAt(cx, cz);
     const center = new THREE.Vector3(cx, cy, cz);
 
-    const totalMen = this.getUnitCountForScale(type);
+    const totalMen = this.getUnitCountForScale(type, faction);
     const isMounted = type === 'cavalry' || type === 'general';
     const hpPerMan =
       type === 'general' ? 230 : type === 'cavalry' ? 185 : type === 'artillery' ? 75 : 100;
     const speed =
-      type === 'general' ? 13.0 : type === 'cavalry' ? 13.8 : type === 'artillery' ? 2.6 : 4.4;
-    const range = type === 'artillery' ? 335 : type === 'infantry' ? 96 : 12;
+      type === 'general' ? 13.0 : type === 'cavalry' ? 13.8 : type === 'artillery' ? 2.8 : 4.4;
+    const range = type === 'artillery' ? 345 : type === 'infantry' ? 98 : 12;
 
     const soldiers: SoldierData[] = [];
     for (let i = 0; i < totalMen; i++) {
@@ -1356,6 +1388,7 @@ export class NapoleonicBattle {
         maxHp: hpPerMan,
         alive: true,
         deadSettled: false,
+        wasHidden: false,
         fallProgress: 0,
         fallDir: yaw,
         knockVel: new THREE.Vector3(),
@@ -1618,13 +1651,14 @@ export class NapoleonicBattle {
     }
 
     if (reg.type === 'cavalry' || reg.type === 'general') {
-      const cols = reg.formation === 'column' ? 5 : Math.min(18, Math.ceil(n / 3));
+      const cavRanks = n > 90 ? 4 : 3;
+      const cols = reg.formation === 'column' ? 6 : Math.min(24, Math.ceil(n / cavRanks));
       const rows = Math.ceil(n / cols);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
-        s.slotX = (c - (cols - 1) * 0.5) * 3.35;
-        s.slotZ = (r - (rows - 1) * 0.5) * 4.25;
+        s.slotX = (c - (cols - 1) * 0.5) * 3.15;
+        s.slotZ = (r - (rows - 1) * 0.5) * 4.0;
         s.slotYawOffset = 0;
       });
       return;
@@ -1632,9 +1666,9 @@ export class NapoleonicBattle {
 
     if (reg.formation === 'square') {
       const perSide = Math.ceil(n / 4);
-      const ranks = n > 140 ? 3 : 2;
+      const ranks = n > 200 ? 4 : n > 135 ? 3 : 2;
       const alongCount = Math.max(2, Math.ceil(perSide / ranks));
-      const halfSpan = Math.max(8, alongCount * 0.92);
+      const halfSpan = Math.max(8, alongCount * 0.9);
       reg.soldiers.forEach((s, idx) => {
         const side = Math.floor(idx / perSide);
         const posInSide = idx % perSide;
@@ -1642,7 +1676,7 @@ export class NapoleonicBattle {
         const along = Math.floor(posInSide / ranks);
         const sideLen = Math.max(1, alongCount - 1);
         const t = (along / sideLen - 0.5) * 2 * halfSpan;
-        const inset = rank * 1.55;
+        const inset = rank * 1.5;
         s.slotRank = rank;
         if (side === 0) {
           s.slotX = t;
@@ -1671,32 +1705,32 @@ export class NapoleonicBattle {
         const jitterX = Math.sin(idx * 12.7) * 1.4;
         const jitterZ = Math.cos(idx * 9.3) * 2.1;
         s.slotRank = r;
-        s.slotX = (c - (cols - 1) * 0.5) * 3.1 + jitterX;
-        s.slotZ = (1 - r) * 4.4 + jitterZ;
+        s.slotX = (c - (cols - 1) * 0.5) * 2.9 + jitterX;
+        s.slotZ = (1 - r) * 4.2 + jitterZ;
         s.slotYawOffset = 0;
       });
     } else if (reg.formation === 'column') {
-      const cols = n > 140 ? 12 : 9;
+      const cols = n > 200 ? 14 : n > 135 ? 12 : 9;
       const rows = Math.ceil(n / cols);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         s.slotRank = r;
-        s.slotX = (c - (cols - 1) * 0.5) * 1.95;
-        s.slotZ = (r - (rows - 1) * 0.5) * 1.95;
+        s.slotX = (c - (cols - 1) * 0.5) * 1.85;
+        s.slotZ = (r - (rows - 1) * 0.5) * 1.85;
         s.slotYawOffset = 0;
       });
     } else {
-      // Authentic Napoleonic Battalion Firing Line (front rank kneels when firing!)
-      const rows = n > 140 ? 4 : 3;
-      const spacingX = n > 200 ? 1.62 : n > 140 ? 1.72 : 1.85;
+      // Authentic Multi-Rank Napoleonic Battalion Firing Line (front rank kneels when firing!)
+      const rows = n > 210 ? 5 : n > 135 ? 4 : 3;
+      const spacingX = n > 210 ? 1.52 : n > 140 ? 1.65 : 1.8;
       const cols = Math.ceil(n / rows);
       reg.soldiers.forEach((s, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         s.slotRank = r;
         s.slotX = (c - (cols - 1) * 0.5) * spacingX;
-        s.slotZ = ((rows - 1) * 0.5 - r) * 1.95;
+        s.slotZ = ((rows - 1) * 0.5 - r) * 1.88;
         s.slotYawOffset = 0;
       });
     }
@@ -1750,7 +1784,6 @@ export class NapoleonicBattle {
       makeMat('#ffffff', 0.55, 0.25),
       count
     );
-    this.shakoMesh.castShadow = true;
     this.shakoMesh.frustumCulled = false;
 
     this.plumeMesh = new THREE.InstancedMesh(
@@ -1778,7 +1811,6 @@ export class NapoleonicBattle {
       makeMat('#754f2d', 0.72),
       count
     );
-    this.musketWoodMesh.castShadow = true;
     this.musketWoodMesh.frustumCulled = false;
 
     this.bayonetSteelMesh = new THREE.InstancedMesh(
@@ -2260,8 +2292,13 @@ export class NapoleonicBattle {
     );
     if (!general) return false;
 
-    if (faction === 'french') this.rallyCooldownFrench = 22;
-    else this.rallyCooldownCoalition = 24;
+    if (faction === 'french') {
+      this.rallyCooldownFrench =
+        faction !== this.playerFaction && this.aiDifficulty === 'emperor' ? 15 : 22;
+    } else {
+      this.rallyCooldownCoalition =
+        faction !== this.playerFaction && this.aiDifficulty === 'emperor' ? 16 : 24;
+    }
 
     let ralliedCount = 0;
     for (const r of this.regiments) {
@@ -2730,9 +2767,11 @@ export class NapoleonicBattle {
       this.aiDecisionTimer -= simDt;
       if (this.aiDecisionTimer <= 0) {
         this.updateAICommander();
-        this.aiDecisionTimer = 2.6;
+        this.aiDecisionTimer =
+          this.aiDifficulty === 'emperor' ? 0.65 : this.aiDifficulty === 'marshal' ? 1.0 : 1.75;
       }
 
+      this.simFrame++;
       this.updateRegiments(simDt, cameraPos);
       this.updateFogOfWar(simDt);
       this.updateCannonballs(simDt, cameraPos);
@@ -2864,122 +2903,405 @@ export class NapoleonicBattle {
   }
 
   /**
-   * Smarter AI Commander for whichever faction the player is NOT controlling:
-   * - Holds Guard reserve for first 35s, then commits it to the Pratzen crest
-   * - Switches Artillery to Canister Shot automatically when enemy cavalry gets close
-   * - Targets enemy Squares or troops on the Frozen Pond with Round Shot!
-   * - Forms Square when enemy cavalry approaches Infantry
-   * - Uses its General's Rally ability when regiments begin routing
+   * Grand-Marshal Combined-Arms AI Commander (Commander / Marshal / Emperor):
+   * - Mobile Artillery: advances onto ridges into 300m firing range BEFORE entrenching, switches to
+   *   Canister at close range, shells bridges underneath crossing player troops, targets Squares & Ice!
+   * - Flanking Cavalry: avoids closed Squares, sweeps wide around flanks to crush enemy rear/artillery,
+   *   intercepts enemy flankers, and hunts down routing units to shatter them!
+   * - Combined-Arms Infantry: Light troops deploy in Skirmish, main line marches fast in Column then
+   *   deploys into Line for focused volleys, contests ALL towns/redoubts, forms proactive anti-cavalry
+   *   Squares, builds pontoon bridges if all bridges are blown, and launches Guard Reserve counter-charges!
+   * - Dual-Marshal Aura: spreads Generals across Left & Right wings and triggers smart Rally!
    */
   private updateAICommander(): void {
     const aiFaction: Faction = this.playerFaction === 'french' ? 'coalition' : 'french';
-    const pratzen = this.environment.cityZones[0];
+    const isHard = this.aiDifficulty === 'marshal' || this.aiDifficulty === 'emperor';
+    const isEmperor = this.aiDifficulty === 'emperor';
 
+    const aiRegs = this.regiments.filter(
+      (r) => r.faction === aiFaction && r.aliveCount > 0 && !r.inReserve
+    );
+    const playerRegs = this.regiments.filter(
+      (r) => r.faction !== aiFaction && r.aliveCount > 0 && !r.inReserve
+    );
+    if (aiRegs.length === 0 || playerRegs.length === 0) return;
+
+    // 1. Smart General Rally (triggers when routing OR when multiple brigades are wavering!)
     let routingFriendly = 0;
-    for (const r of this.regiments) {
-      if (r.faction === aiFaction && r.aliveCount > 0 && r.routing && !r.shattered) routingFriendly++;
+    let waveringFriendly = 0;
+    for (const r of aiRegs) {
+      if (r.routing && !r.shattered) routingFriendly++;
+      else if (!r.routing && r.morale < 58) waveringFriendly++;
     }
-    if (routingFriendly >= 1) {
+    if (routingFriendly >= 1 || (isHard && waveringFriendly >= 3)) {
       this.triggerGeneralRally(aiFaction);
     }
 
-    for (const r of this.regiments) {
-      if (r.faction !== aiFaction || r.aliveCount === 0 || r.routing) continue;
-
-      if (r.type === 'general') {
-        // Position General safely behind center friendly infantry so his 130m aura covers the line
-        const centerInf = this.regiments.find(
-          (o) => o.faction === aiFaction && o.type === 'infantry' && o.aliveCount > 0 && !o.routing
+    // Check if an intact bridge has player troops crossing it right now (prime artillery target!)
+    let occupiedBridge: Bridge | null = null;
+    if (isHard) {
+      for (const b of this.environment.bridges) {
+        if (!b.intact || b.buildProgress < 0.95) continue;
+        const enemyOnBridge = playerRegs.some(
+          (p) => Math.hypot(p.center.x - b.x, p.center.z - b.z) < b.length * 0.65
         );
-        if (centerInf) {
-          const offsetZ = aiFaction === 'coalition' ? -45 : 45;
-          r.order = 'move';
-          r.moveTarget.set(
-            centerInf.center.x,
-            this.terrain.getHeightAt(centerInf.center.x, centerInf.center.z + offsetZ),
-            THREE.MathUtils.clamp(centerInf.center.z + offsetZ, -850, 850)
-          );
+        if (enemyOnBridge) {
+          occupiedBridge = b;
+          break;
         }
+      }
+    }
+
+    // Check if ALL bridges across the river are destroyed — if so, dispatch AI engineers to build a pontoon!
+    const hasRiver = this.terrain.activeRivers.length > 0;
+    const intactBridges = this.environment.bridges.filter((b) => b.intact);
+    let aiNeedsPontoon = hasRiver && intactBridges.length === 0;
+
+    // Split AI Generals across Left & Right flanks for maximum 130m morale aura coverage
+    const aiGenerals = aiRegs.filter((r) => r.type === 'general' && !r.routing);
+    const activeInf = aiRegs.filter((r) => r.type === 'infantry' && !r.routing);
+    aiGenerals.forEach((gen, gIdx) => {
+      const wingInf = activeInf.filter((inf) => (gIdx === 0 ? inf.center.x >= -60 : inf.center.x < -60));
+      const pool = wingInf.length > 0 ? wingInf : activeInf;
+      if (pool.length > 0) {
+        let ax = 0;
+        let az = 0;
+        for (const u of pool) {
+          ax += u.center.x;
+          az += u.center.z;
+        }
+        ax /= pool.length;
+        az /= pool.length;
+        const offsetZ = aiFaction === 'coalition' ? -46 : 46;
+        gen.order = 'move';
+        gen.targetRegimentId = null;
+        gen.moveTarget.set(
+          THREE.MathUtils.clamp(ax, -820, 820),
+          this.terrain.getHeightAt(ax, az + offsetZ),
+          THREE.MathUtils.clamp(az + offsetZ, -820, 820)
+        );
+      }
+    });
+
+    // Compute player army center & weakest flank for coordinated envelopment & Guard counter-attack
+    let pAvgX = 0;
+    let pAvgZ = 0;
+    for (const p of playerRegs) {
+      pAvgX += p.center.x;
+      pAvgZ += p.center.z;
+    }
+    pAvgX /= playerRegs.length;
+    pAvgZ /= playerRegs.length;
+
+    const aiArt = aiRegs.filter((r) => r.type === 'artillery' && !r.routing);
+    const playerCav = playerRegs.filter((r) => (r.type === 'cavalry' || r.type === 'general') && !r.routing);
+    const playerInf = playerRegs.filter((r) => r.type === 'infantry' && !r.routing);
+    const playerArt = playerRegs.filter((r) => r.type === 'artillery' && !r.routing);
+    const playerRouting = playerRegs.filter((r) => r.routing && !r.shattered);
+
+    // ─── ARTILLERY DOCTRINE: ROLL INTO RANGE FIRST, THEN ENTRENCH & FOCUS HIGH-VALUE TARGETS! ───
+    let bridgeShellers = 0;
+    for (const r of aiArt) {
+      const nearestEnemy = this.findNearestEnemyRegiment(r);
+      if (!nearestEnemy) continue;
+      const nearDist = r.center.distanceTo(nearestEnemy.center);
+
+      // 1. Close-range emergency Canister Shot!
+      if (nearDist < 120) {
+        r.targetBridgeId = null;
+        r.shotType = 'canister';
+        r.order = 'attack';
+        r.targetRegimentId = nearestEnemy.id;
         continue;
       }
 
-      if (r.type === 'cavalry') {
-        // Hunt unfortified artillery or flank engaged infantry
-        const chosen =
-          this.findNearestEnemyRegiment(r, 'artillery') ??
-          this.findNearestEnemyRegiment(r, 'infantry') ??
-          this.findNearestEnemyRegiment(r);
-        if (chosen) {
-          r.order = 'charge';
-          r.targetRegimentId = chosen.id;
-        }
-      } else if (r.type === 'artillery') {
-        if (!r.entrenched) this.deployBarrier(r);
+      // 2. Shell a bridge loaded with crossing player brigades from up to 620m!
+      if (
+        occupiedBridge &&
+        bridgeShellers < 2 &&
+        Math.hypot(occupiedBridge.x - r.center.x, occupiedBridge.z - r.center.z) <= 620
+      ) {
+        r.shotType = 'round';
+        r.order = 'attack';
+        r.targetRegimentId = null;
+        r.targetBridgeId = occupiedBridge.id;
+        bridgeShellers++;
+        continue;
+      }
 
-        const nearestEnemy = this.findNearestEnemyRegiment(r);
-        if (nearestEnemy && r.center.distanceTo(nearestEnemy.center) < 115) {
-          r.shotType = 'canister';
-          r.order = 'attack';
-          r.targetRegimentId = nearestEnemy.id;
-        } else {
-          r.shotType = 'round';
-          // Prioritize enemy regiments on the Frozen Pond or formed into Square!
-          const pondTarget = this.regiments.find(
-            (o) => o.faction !== aiFaction && o.aliveCount > 0 && o.onFrozenPond
-          );
-          const squareTarget = this.regiments.find(
-            (o) => o.faction !== aiFaction && o.aliveCount > 0 && o.formation === 'square'
-          );
-          const chosen =
-            pondTarget ??
-            squareTarget ??
-            this.findNearestEnemyRegiment(r, 'infantry') ??
-            nearestEnemy;
-          if (chosen) {
-            r.order = 'attack';
-            r.targetRegimentId = chosen.id;
-          }
+      r.targetBridgeId = null;
+      r.shotType = 'round';
+
+      // 3. Pick highest-value enemy target within cannon reach (Frozen Pond > Square > Wavering Inf > Artillery > Nearest)
+      const maxReach = r.center.y > 24 ? r.range * 1.18 : r.range;
+      const inRangeEnemies = playerRegs.filter(
+        (p) => !p.routing && r.center.distanceTo(p.center) <= maxReach
+      );
+
+      if (inRangeEnemies.length === 0) {
+        // OUT OF RANGE! Unlimber barriers and roll forward onto ridge within firing range!
+        if (r.entrenched) this.clearBarrier(r);
+        r.order = 'attack';
+        r.targetRegimentId = nearestEnemy.id;
+        continue;
+      }
+
+      // In firing range! Now entrench behind terrain-hugging earthworks!
+      if (!r.entrenched) this.deployBarrier(r);
+
+      const pondTgt = inRangeEnemies.find((p) => p.onFrozenPond);
+      const squareTgt = inRangeEnemies.find((p) => p.formation === 'square');
+      const denseInfTgt = inRangeEnemies
+        .filter((p) => p.type === 'infantry')
+        .sort((a, b) => b.aliveCount - a.aliveCount)[0];
+      const artTgt = inRangeEnemies.find((p) => p.type === 'artillery');
+
+      const chosen = pondTgt ?? squareTgt ?? denseInfTgt ?? artTgt ?? inRangeEnemies[0];
+      r.order = 'attack';
+      r.targetRegimentId = chosen.id;
+    }
+
+    // ─── CAVALRY CORPS DOCTRINE: COUNTER-SCREEN, AVOID SQUARES, WIDE FLANKING & ROUT PURSUIT! ───
+    const aiCav = aiRegs.filter((r) => r.type === 'cavalry' && !r.routing);
+    aiCav.forEach((r, cIdx) => {
+      // 1. First 2 light squadrons intercept player cavalry threatening AI batteries!
+      if (cIdx < 2 && aiArt.length > 0) {
+        const threatCav = playerCav.find((pc) =>
+          aiArt.some((bat) => pc.center.distanceTo(bat.center) < 185)
+        );
+        if (threatCav) {
+          r.order = 'charge';
+          r.targetRegimentId = threatCav.id;
+          return;
         }
+      }
+
+      // 2. Light cavalry hunts routing player brigades to shatter them permanently!
+      const isLightCav =
+        r.name.includes('Hussar') ||
+        r.name.includes('Lancer') ||
+        r.name.includes('Cossack') ||
+        r.name.includes('Uhlan') ||
+        r.name.includes('Chasseur');
+      if (isLightCav && playerRouting.length > 0) {
+        const nearRout = playerRouting
+          .slice()
+          .sort((a, b) => a.center.distanceTo(r.center) - b.center.distanceTo(r.center))[0];
+        if (nearRout && nearRout.center.distanceTo(r.center) < 280) {
+          r.order = 'charge';
+          r.targetRegimentId = nearRout.id;
+          return;
+        }
+      }
+
+      // 3. Pick vulnerable target: NEVER charge an infantry regiment with a closed Square!
+      const nonSquareInf = playerInf.filter(
+        (p) => !(p.formation === 'square' && p.squareReadiness >= 0.72)
+      );
+      const vulnerableTargets: Regiment[] = [
+        ...playerArt,
+        ...nonSquareInf.filter((p) => p.recentCombatTimer > 0 || p.morale < 65),
+        ...nonSquareInf,
+        ...playerCav,
+      ];
+
+      // Pick best flankable target weighted by proximity & vulnerability
+      let bestTarget: Regiment | null = null;
+      let bestScore = Infinity;
+      for (const cand of vulnerableTargets) {
+        const d = r.center.distanceTo(cand.center);
+        let weight = d;
+        if (cand.type === 'artillery') weight *= 0.62;
+        else if (cand.formation === 'square' && cand.squareReadiness < 0.72) weight *= 0.55; // Catch forming squares!
+        else if (cand.recentCombatTimer > 0) weight *= 0.72; // Smash engaged infantry from flank!
+        else if (cand.morale < 55) weight *= 0.7;
+        if (weight < bestScore) {
+          bestScore = weight;
+          bestTarget = cand;
+        }
+      }
+
+      if (!bestTarget) {
+        bestTarget = this.findNearestEnemyRegiment(r);
+      }
+      if (!bestTarget) return;
+
+      // Wide Flank Maneuver: if still >135m away from an infantry/artillery target, sweep wide around the wing first!
+      const dist = r.center.distanceTo(bestTarget.center);
+      const wingSign = r.center.x >= pAvgX ? 1 : -1;
+      const needsFlankSweep =
+        isHard &&
+        dist > 135 &&
+        Math.abs(r.center.x - bestTarget.center.x) < 110 &&
+        (bestTarget.type === 'artillery' || bestTarget.type === 'infantry');
+
+      if (needsFlankSweep) {
+        const flankX = THREE.MathUtils.clamp(bestTarget.center.x + wingSign * 165, -830, 830);
+        const flankZ = THREE.MathUtils.clamp(
+          (r.center.z + bestTarget.center.z) * 0.5,
+          -830,
+          830
+        );
+        r.order = 'move';
+        r.targetRegimentId = null;
+        r.moveTarget.set(flankX, this.terrain.getHeightAt(flankX, flankZ), flankZ);
       } else {
-        // Hold elite reserve for first 35s unless attacked
-        const isReserve = r.name.includes('Reserve') || r.name.includes('Old Guard');
-        const nearestEnemy = this.findNearestEnemyRegiment(r);
-        if (isReserve && this.battleElapsed < 35 && (!nearestEnemy || r.center.distanceTo(nearestEnemy.center) > 130)) {
-          r.order = 'hold';
+        r.order = 'charge';
+        r.targetRegimentId = bestTarget.id;
+      }
+    });
+
+    // ─── INFANTRY DOCTRINE: SKIRMISHERS, COLUMN->LINE, TOWN GARRISONS, REACTIVE SQUARES & GUARD PUSH! ───
+    const squareReactDist = isEmperor ? 108 : isHard ? 94 : 74;
+    const cityAssignments = new Map<string, number>();
+
+    for (const r of activeInf) {
+      if (r.pendingBridgeBuild) continue;
+
+      // Build pontoon bridge automatically if all bridges are blown and river blocks advance!
+      if (aiNeedsPontoon && r.center.distanceTo(new THREE.Vector3(pAvgX, 0, pAvgZ)) > 160) {
+        const snap = this.terrain.getNearestRiverCrossing(r.center.x, r.center.z);
+        if (snap) {
+          aiNeedsPontoon = false;
+          const bankA = {
+            x: snap.x - Math.sin(snap.angle) * snap.spanLength * 0.56,
+            z: snap.z - Math.cos(snap.angle) * snap.spanLength * 0.56,
+          };
+          const bankB = {
+            x: snap.x + Math.sin(snap.angle) * snap.spanLength * 0.56,
+            z: snap.z + Math.cos(snap.angle) * snap.spanLength * 0.56,
+          };
+          const dest =
+            Math.hypot(r.center.x - bankA.x, r.center.z - bankA.z) <
+            Math.hypot(r.center.x - bankB.x, r.center.z - bankB.z)
+              ? bankA
+              : bankB;
+          r.order = 'move';
+          r.targetRegimentId = null;
+          r.pendingBridgeBuild = {
+            x: snap.x,
+            z: snap.z,
+            angle: snap.angle,
+            spanLength: snap.spanLength,
+          };
+          r.moveTarget.set(dest.x, this.terrain.getHeightAt(dest.x, dest.z), dest.z);
           continue;
         }
+      }
 
-        // Form Square when cavalry approaches within 64m (takes time to close — fast flank charges catch them!)
-        const nearestCav = this.findNearestEnemyRegiment(r, 'cavalry');
-        if (nearestCav && r.center.distanceTo(nearestCav.center) < 64 && !r.inCity) {
-          if (r.formation !== 'square') {
-            r.formation = 'square';
-            r.squareReadiness = 0;
-            this.applyFormationSlots(r);
-          }
-        } else if (r.formation === 'square') {
-          r.formation = 'line';
+      const isLight =
+        r.name.includes('Voltigeur') ||
+        r.name.includes('Tirailleur') ||
+        r.name.includes('Jäger') ||
+        r.name.includes('Chasseur');
+      const isEliteGuard =
+        r.name.includes('Old Guard') ||
+        r.name.includes('Imperial Reserve') ||
+        r.name.includes('Pavlovsky') ||
+        r.name.includes('Izmailovsky') ||
+        r.name.includes('Middle Guard');
+
+      // 1. Reactive Anti-Cavalry Square (checks nearest approaching enemy cavalry!)
+      const nearestCav = this.findNearestEnemyRegiment(r, 'cavalry');
+      const cavDist = nearestCav ? r.center.distanceTo(nearestCav.center) : Infinity;
+      const underCavThreat = !!nearestCav && cavDist < squareReactDist && !r.inCity && !isLight;
+
+      if (underCavThreat) {
+        if (r.formation !== 'square') {
+          r.formation = 'square';
           r.squareReadiness = 0;
           this.applyFormationSlots(r);
         }
+        r.order = 'hold';
+        r.targetRegimentId = nearestCav.id;
+        continue;
+      }
 
-        // Center Guard regiment contests Pratzen City!
-        const isCitySeizer =
-          r.name.includes('Preobrazhensky') || r.name.includes('18th Line');
-        if (
-          isCitySeizer &&
-          pratzen &&
-          !r.inCity &&
-          (!nearestEnemy || r.center.distanceTo(nearestEnemy.center) > 95)
-        ) {
-          r.order = 'move';
-          r.targetRegimentId = null;
-          r.moveTarget.copy(pratzen.center);
-        } else if (nearestEnemy) {
-          r.order = 'attack';
-          r.targetRegimentId = nearestEnemy.id;
+      // 2. Hold Elite Imperial Guard in tight reserve for first 20s, then launch coordinated breakthrough charge!
+      const nearestEnemy = this.findNearestEnemyRegiment(r);
+      const nearestDist = nearestEnemy ? r.center.distanceTo(nearestEnemy.center) : Infinity;
+
+      if (isEliteGuard && this.battleElapsed < 20 && nearestDist > 135) {
+        if (r.formation !== 'column') {
+          r.formation = 'column';
+          r.squareReadiness = 0;
+          this.applyFormationSlots(r);
+        }
+        r.order = 'hold';
+        continue;
+      }
+
+      // 3. Contest strategic Towns & Redoubts (up to 2 battalions per city zone!)
+      let assignedCity: (typeof this.environment.cityZones)[0] | null = null;
+      if (!isEliteGuard && this.environment.cityZones.length > 0) {
+        for (const cz of this.environment.cityZones) {
+          const count = cityAssignments.get(cz.id) ?? 0;
+          if (count < 2 && r.center.distanceTo(cz.center) < 340) {
+            cityAssignments.set(cz.id, count + 1);
+            assignedCity = cz;
+            break;
+          }
         }
       }
+
+      if (assignedCity && !r.inCity && nearestDist > 110) {
+        if (r.formation !== 'column') {
+          r.formation = 'column';
+          r.squareReadiness = 0;
+          this.applyFormationSlots(r);
+        }
+        r.order = 'move';
+        r.targetRegimentId = null;
+        r.moveTarget.copy(assignedCity.center);
+        continue;
+      }
+
+      // 4. Choose focused target (prioritize wavering / weakened enemies within 165m to break their morale!)
+      let focusTarget = nearestEnemy;
+      if (isHard && nearestEnemy) {
+        let bestTgtScore = Infinity;
+        for (const p of playerRegs) {
+          if (p.routing) continue;
+          const d = r.center.distanceTo(p.center);
+          if (d > 260 && d > nearestDist + 80) continue;
+          let sc = d;
+          if (p.morale < 55) sc *= 0.68;
+          if (p.aliveCount < p.maxCount * 0.55) sc *= 0.78;
+          if (p.type === 'artillery') sc *= 0.8;
+          if (sc < bestTgtScore) {
+            bestTgtScore = sc;
+            focusTarget = p;
+          }
+        }
+      }
+
+      if (!focusTarget) continue;
+      const tgtDist = r.center.distanceTo(focusTarget.center);
+
+      // 5. Smart Napoleonic Formation Doctrine:
+      // - Light Infantry -> Skirmish cloud (-50% hits taken, +28% range!)
+      // - Elite Guard counter-attack -> Bayonet Column Charge into weakened enemies!
+      // - Main Line -> Fast Column while advancing (>132m), deploy into crisp Firing Line (<=132m)!
+      const desiredForm: FormationType = isLight
+        ? 'skirmish'
+        : isEliteGuard && this.battleElapsed >= 20 && (focusTarget.morale < 65 || tgtDist > 90)
+          ? 'column'
+          : tgtDist > 132
+            ? 'column'
+            : 'line';
+
+      if (r.formation !== desiredForm) {
+        r.formation = desiredForm;
+        r.squareReadiness = 0;
+        this.applyFormationSlots(r);
+      }
+
+      if (isEliteGuard && desiredForm === 'column' && tgtDist < 120 && focusTarget.morale < 68) {
+        r.order = 'charge';
+      } else {
+        r.order = 'attack';
+      }
+      r.targetRegimentId = focusTarget.id;
     }
   }
 
@@ -3486,22 +3808,30 @@ export class NapoleonicBattle {
           r.chargeCooldown = 7.5;
           r.fireCooldown = 1.4;
         } else if (r.fireCooldown <= 0) {
+          const isAI = r.faction !== this.playerFaction;
+          const aiReloadMult =
+            isAI && this.aiDifficulty === 'emperor'
+              ? 0.82
+              : isAI && this.aiDifficulty === 'marshal'
+                ? 0.9
+                : 1.0;
+
           if (r.type === 'artillery' && dist <= effRange && dist > 18 && !wantsMove) {
             r.revealedTimer = 6.0;
             if (r.shotType === 'canister' && dist <= 125) {
               this.fireCanisterSalvo(r, autoEnemy, cameraPos);
-              r.fireCooldown = 4.5 + Math.random() * 0.7;
+              r.fireCooldown = (4.5 + Math.random() * 0.7) * aiReloadMult;
             } else {
               this.fireArtillerySalvo(r, autoEnemy, cameraPos);
-              r.fireCooldown = 5.4 + Math.random() * 1.0;
+              r.fireCooldown = (5.4 + Math.random() * 1.0) * aiReloadMult;
             }
           } else if (r.type === 'infantry' && dist <= effRange && dist > 18) {
             r.revealedTimer = 5.5;
             this.fireMusketVolley(r, autoEnemy, cameraPos);
-            r.fireCooldown = 4.0 + Math.random() * 0.8;
+            r.fireCooldown = (4.0 + Math.random() * 0.8) * aiReloadMult;
           } else if (dist <= 26) {
             this.resolveMeleeClash(r, autoEnemy, cameraPos);
-            r.fireCooldown = r.type === 'cavalry' || r.type === 'general' ? 1.3 : 1.9;
+            r.fireCooldown = (r.type === 'cavalry' || r.type === 'general' ? 1.3 : 1.9) * aiReloadMult;
           }
         }
       }
@@ -3771,7 +4101,8 @@ export class NapoleonicBattle {
             moveGoalZ = useP ? exitP.z : exitM.z;
           }
         } else if (
-          rawDist > 4.0 &&
+          rawDist > 6.0 &&
+          (rawDist > 26 || this.terrain.getRiverDistance(s.pos.x, s.pos.z) < 95) &&
           this.segmentHitsWater(s.pos.x, s.pos.z, goalSX, goalSZ, Math.min(rawDist, 260))
         ) {
           // Soldier's direct path to their formation slot crosses water!
@@ -3850,14 +4181,14 @@ export class NapoleonicBattle {
       s.pos.y = THREE.MathUtils.lerp(s.pos.y, targetY, 1 - Math.exp(-22 * dt));
       s.yaw = lerpAngle(s.yaw, r.facingYaw + s.slotYawOffset, Math.min(1, dt * 8));
 
-      // Compute believable hillside pitch angle for horses & cannons so they tilt cleanly with slopes!
-      if (s.horseIndex >= 0 || s.cannonIndex >= 0) {
+      // Compute believable hillside pitch angle for horses & cannons (alternated frames for 60fps at 14,000 troops!)
+      if ((s.horseIndex >= 0 || s.cannonIndex >= 0) && ((this.simFrame + si) & 1) === 0) {
         const fSin = Math.sin(s.yaw);
         const fCos = Math.cos(s.yaw);
         const yFront = this.getWalkableY(s.pos.x + fSin * 1.4, s.pos.z + fCos * 1.4);
         const yBack = this.getWalkableY(s.pos.x - fSin * 1.4, s.pos.z - fCos * 1.4);
         const targetPitch = THREE.MathUtils.clamp(-Math.atan2(yFront - yBack, 2.8), -0.42, 0.42);
-        s.slopePitch = THREE.MathUtils.lerp(s.slopePitch, targetPitch, 1 - Math.exp(-12 * dt));
+        s.slopePitch = THREE.MathUtils.lerp(s.slopePitch, targetPitch, 1 - Math.exp(-14 * dt));
       }
     }
   }
@@ -3909,7 +4240,15 @@ export class NapoleonicBattle {
       (target.inForest && target.type === 'infantry' ? 0.6 : 1.0) *
       (target.entrenched ? 0.45 : 1.0);
 
-    const hitChance = 0.1 * heightBonus * cityAtkBonus * formFireMult;
+    const aiAccMult =
+      attacker.faction !== this.playerFaction
+        ? this.aiDifficulty === 'emperor'
+          ? 1.22
+          : this.aiDifficulty === 'marshal'
+            ? 1.12
+            : 1.0
+        : 1.0;
+    const hitChance = 0.1 * heightBonus * cityAtkBonus * formFireMult * aiAccMult;
     let streaksSpawned = 0;
 
     for (const sh of livingShooters) {
@@ -4234,9 +4573,17 @@ export class NapoleonicBattle {
 
   private dropMorale(reg: Regiment, amount: number): void {
     if (reg.aliveCount === 0) return;
-    // General aura reduces morale shock by 30%
+    // General aura reduces morale shock by 30%; higher AI difficulty grants veteran discipline!
     const auraResist = this.isNearFriendlyGeneral(reg) ? 0.7 : 1.0;
-    reg.morale -= amount * auraResist;
+    const aiResist =
+      reg.faction !== this.playerFaction
+        ? this.aiDifficulty === 'emperor'
+          ? 0.76
+          : this.aiDifficulty === 'marshal'
+            ? 0.86
+            : 1.0
+        : 1.0;
+    reg.morale -= amount * auraResist * aiResist;
 
     if (reg.routing) {
       // Striking a routing regiment shatters it permanently!
@@ -4571,6 +4918,8 @@ export class NapoleonicBattle {
       const reg = this.regByIdMap.get(s.regimentId);
       const hidden = !reg || reg.inReserve || (!reg.spotted && s.alive);
       if (hidden) {
+        if (s.wasHidden) continue;
+        s.wasHidden = true;
         this.dummy.position.set(0, -999, 0);
         this.dummy.scale.setScalar(0.001);
         this.dummy.updateMatrix();
@@ -4605,6 +4954,7 @@ export class NapoleonicBattle {
         }
         continue;
       }
+      s.wasHidden = false;
 
       // ─── DEDICATED FALLEN / DEAD SOLDIER & DEAD HORSE RENDERING (SPRAWLED FLAT ON TERRAIN) ───
       if (!s.alive) {

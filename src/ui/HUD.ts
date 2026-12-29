@@ -736,7 +736,7 @@ export class HUD {
           card = document.createElement('button');
           card.style.cssText = `
             cursor: pointer;
-            width: 66px;
+            width: 62px;
             padding: 3px 4px;
             border-radius: 4px;
             text-align: left;
